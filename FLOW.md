@@ -290,6 +290,10 @@ With `STT_ENGINE=hima`, a spoken transcript also has `reply_language` (the langu
 
 `source` is `"speech"` or `"typed"`. Typed messages have no `language` or `stt_ms`. This fills the pending bubble. Empty Whisper text on a long utterance becomes a spoken “sorry, I didn’t catch that” instead of this event.
 
+### `user.stt_unavailable`
+
+With `STT_RETRY=true`, when the STT server was busy or too slow twice. `{"type": "user.stt_unavailable", "turn_id": 3, "reason": "HTTP 503 (after one retry)"}`. The agent then speaks "Sorry, could you say that again?" in the call's language as an ordinary assistant turn.
+
 ### `assistant.text.delta`
 
 ```json
@@ -327,10 +331,23 @@ Raw int16 LE PCM at **24000 Hz**. Several frames per sentence. The page plays th
     "generation_ms": 2100,
     "llm_ms": 1500,
     "tts_ms": 800,
-    "tts_first_chunk_ms": 180
-  }
+    "tts_first_chunk_ms": 180,
+    "language_ms": 310,
+    "llm_ttft_ms": 190,
+    "tts_first_ms": 240,
+    "llm_rounds": 1
+  },
+  "reply_language": "hi"
 }
 ```
+
+Per-stage times, each on its own (not counted from the end of speech):
+- `language_ms`: the separate reply-language call; null in inline mode or when pinned.
+- `llm_ttft_ms`: the first LLM round, from request to first token.
+- `tts_first_ms`: the turn's first TTS request, to its first audio chunk.
+- `llm_rounds`: how many LLM requests the turn made (tool calls add rounds).
+
+`reply_language` is the language the reply was spoken in.
 
 Generation finished. Playback may still be running; `state` stays `speaking` until the playback clock runs out, then becomes `listening`. The page posts `end` to the player so the jitter buffer can drain.
 

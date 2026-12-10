@@ -86,3 +86,47 @@ def parse(answer: str | None, current: str) -> str:
     """The code in the answer; the current language if there is none."""
     m = _CODE.search((answer or "").lower())
     return m.group(1) if m else current
+
+
+# --------------------------------------------------------------------------- #
+# REPLY_LANG_MODE=inline: no separate call. The main prompt carries the rules  #
+# above, and the language of the reply is read back from the script Qwen wrote #
+# it in (Step 4b, A1).                                                          #
+# --------------------------------------------------------------------------- #
+
+INLINE_RULES = """\
+- Each caller message starts with the language the conversation has been in so far, in brackets, for example \
+"[so far: Hindi]", or "[so far: none yet]" on the caller's first message. Never repeat the bracketed tag.
+- Reply in the language of the caller's latest message, decided like this:
+  1. The caller asks for a language, or whether you speak it ("English please", "do you speak Tamil", \
+"हिंदी में बोलिए"): reply in that language.
+  2. A sentence or question of their own in another language switches the language, in either direction. In a \
+Hindi conversation, "my parcel is damaged" is English, so the reply is in English.
+  3. Only a filler, a greeting, yes or no, thanks, a name, a number, a date, or a word or two that people use in \
+every Indian language (okay, hello, order, cancel, refund): keep the language of the conversation so far, however it \
+is spelled. In the caller's first message the conversation has no language yet: use the language of their words.
+  4. English words inside an Indian-language sentence do not make it English: when the Indian language's grammar or \
+verbs hold the sentence together, reply in that Indian language. "मेरा refund status check करो please" is Hindi.
+- The speech recognizer sometimes writes English speech in an Indian script ("प्लीज कैंसल माय ऑर्डर" is English) and \
+Indian speech in Latin letters ("mera order cancel kar do" is Hindi). Judge by the words, not by the script.
+- Keep one language for the whole reply, including after a tool result."""
+
+INLINE_TOOL_NOTE = "\nReply to the caller in the language of their latest message, as the language rules say."
+
+_REPLY_SCRIPTS = {"hi": ("ऀ", "ॿ"), "bn": ("ঀ", "৿"), "kn": ("ಀ", "೿"),
+                  "te": ("ఀ", "౿"), "ml": ("ഀ", "ൿ"), "ta": ("஀", "௿")}
+
+
+def inline_prefix(language_so_far: str, first: bool = False) -> str:
+    """The bracket at the start of each caller message in inline mode. The caller's first message gets "none yet"."""
+    return "[so far: none yet]" if first else f"[so far: {LANGUAGE_NAMES.get(language_so_far, 'English')}]"
+
+
+def language_of_reply(text: str) -> str | None:
+    """Language of a reply from its script: the dominant Indian script if there is any, else English if it has
+    Latin letters, else None. Each of our languages has its own script (Hindi: Devanagari)."""
+    counts = {code: sum(a <= ch <= b and ch not in "।॥" for ch in text) for code, (a, b) in _REPLY_SCRIPTS.items()}
+    code, n = max(counts.items(), key=lambda kv: kv[1])
+    if n:
+        return code
+    return "en" if any("a" <= ch.lower() <= "z" for ch in text) else None

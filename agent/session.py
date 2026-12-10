@@ -103,8 +103,13 @@ NOT_HEARD = {
 }
 
 # The user-message prefix the agent adds for the model (see _run_turn); stripped for the reply-language history.
-_USER_PREFIX = re.compile(r"^\[[A-Za-z]+\] \(Reply only in [A-Za-z]+\.(?: You are [a-z]+; use [a-z]+ forms for yourself\.)?\) "
+_USER_PREFIX = re.compile(r"^(?:\[[A-Za-z]+\] \(Reply only in [A-Za-z]+\.(?: You are [a-z]+; use [a-z]+ forms for yourself\.)?\)"
+                          r"|\[so far: [A-Za-z ]+\](?: \(You are [a-z]+; use [a-z]+ forms for yourself\.\))?) "
                           r"(?:\[interrupted you[^\]]*\] )?")
+
+class STTBusy(Exception):
+    """The STT server was busy (503), too slow (504 or our timeout) after the retry: say "sorry, again?" (A2)."""
+
 
 # Languages Whisper often reports for Hindi speech.
 WHISPER_ALIASES = {"ur": "hi", "ne": "hi", "mr": "hi"}
@@ -167,6 +172,12 @@ class Turn:
     task: asyncio.Task | None = None
     speaker: asyncio.Task | None = None
     finished: bool = False
+    reply_language: str | None = None       # inline mode: language read from the script of the reply so far
+    # Per-stage times for assistant.done (Step 4b): each stage on its own, not counted from the end of speech.
+    language_ms: float | None = None        # the separate reply-language call
+    llm_ttft_ms: float | None = None        # first LLM round: request sent -> first token
+    tts_first_ms: float | None = None       # first TTS request of the turn -> its first audio chunk
+    llm_rounds: int = 0
     test_llm_ms: float = 0.0                # TEMP-CONCURRENCY-TEST: summed LLM stream time over all rounds
     test_tts_ms: float = 0.0                # TEMP-CONCURRENCY-TEST: summed TTS request time over all segments
     test_tts_first_ms: float = 0.0          # TEMP-CONCURRENCY-TEST: summed wait for the first audio of each segment
@@ -179,6 +190,7 @@ class VoiceSession:
         self.settings = settings
         self.http = http           # local services (Whisper, TTS)
         self.llm = llm             # remote LLM
+        self.short_window = False    # SHORT_ANSWER_VAD window open (after a question)
         self.detector = TurnDetector(
             vad,
             threshold=settings.vad_threshold,
@@ -332,7 +344,8 @@ class VoiceSession:
                 self.call_language = value
 
     async def _start_conversation(self) -> None:
-        self.messages = [{"role": "system", "content": build_instructions(self.customer["name"], self.settings.tools_mode)}]
+        self.messages = [{"role": "system", "content": build_instructions(self.customer["name"], self.settings.tools_mode,
+                                                                              reply_lang_mode="inline" if self.settings.inline_reply_language else "separate")}]
         await self._send(
             {
                 "type": "session.ready",
@@ -496,10 +509,11 @@ class VoiceSession:
             speech_ms += self.carry_speech_ms
             self.carry_audio = None
             self.carry_speech_ms = 0.0
-        elif speech_ms < self.settings.min_utterance_ms:
+        elif speech_ms < (self.settings.short_min_utterance_ms if self.short_window else self.settings.min_utterance_ms):
             await self._send({"type": "user.speech_discarded", "speech_ms": round(speech_ms)})
             await self._settle_state()
             return
+        self._short_answer_window(False)
         turn = self._begin_turn("voice")
         turn.audio = audio
         turn.speech_ms = speech_ms
@@ -620,7 +634,13 @@ class VoiceSession:
                         speech_ms: float = 0.0) -> None:
         try:
             if audio is not None:
-                text = await self._transcribe(turn, audio, speech_ms)
+                try:
+                    text = await self._transcribe(turn, audio, speech_ms)
+                except STTBusy as exc:
+                    logger.warning("turn %d: STT unavailable after a retry (%s); asking the caller to repeat", turn.id, exc)
+                    await self._send({"type": "user.stt_unavailable", "turn_id": turn.id, "reason": str(exc)})
+                    await self._speak_only(turn, {"role": "assistant", "content": NOT_HEARD[self.call_language]})
+                    return
                 if not text:
                     if speech_ms >= 800:
                         # Real speech that Whisper could not make out: ask again.
@@ -629,6 +649,8 @@ class VoiceSession:
                         turn.finished = True
                         await self._settle_state()
                     return
+            elif self.settings.inline_reply_language:
+                pass   # the main reply decides it
             elif self.settings.stt_engine == "hima" and self.language_mode == "auto":
                 self.call_language, _ = await self._reply_language(text or "")
             else:
@@ -641,7 +663,12 @@ class VoiceSession:
             # The speaker that will actually talk this turn decides the grammar gender.
             speaker = self.voice_choice if self.voice_choice and SPEAKER_LANGUAGE.get(self.voice_choice) == self.call_language else SPEAKERS[self.call_language]
             you = "female" if gender_for(speaker) == "F" else "male"
-            turn.user_message = {"role": "user", "content": f"[{lang_name}] (Reply only in {lang_name}. You are {you}; use {you} forms for yourself.) {note}{text}"}
+            if self.settings.inline_reply_language and self.language_mode == "auto":
+                first = not any(m["role"] == "user" for m in self.messages)
+                prefix = f"{reply_language.inline_prefix(self.call_language, first)} (You are {you}; use {you} forms for yourself.)"
+            else:
+                prefix = f"[{lang_name}] (Reply only in {lang_name}. You are {you}; use {you} forms for yourself.)"
+            turn.user_message = {"role": "user", "content": f"{prefix} {note}{text}"}
             self.messages.append(turn.user_message)
             turn.speech = asyncio.Queue()
             turn.speaker = asyncio.create_task(self._speaker(turn), name=f"speaker-{turn.id}")
@@ -717,13 +744,33 @@ class VoiceSession:
         data = {"model": self.settings.hima_model, "response_format": "json"}
         if pinned:
             data["language"] = pinned
-        async with _track("stt"):   # TEMP-CONCURRENCY-TEST
-            response = await self.http.post(
-                f"{self.settings.hima_url}/v1/audio/transcriptions",
-                data=data,
-                files={"file": ("speech.wav", _wav_bytes(audio, VAD_RATE), "audio/wav")},
-                timeout=30,
-            )
+        elif any(m["role"] == "user" for m in self.messages):
+            # The call's current language, as a hint: the server keeps it unless Hima clearly hears another language
+            # (HIMA_KEEP_MARGIN on the server; ignored when that is 0). Not sent before the caller's first turn.
+            data["call_language"] = self.call_language
+        attempts = 2 if self.settings.stt_retry else 1
+        for attempt in range(attempts):
+            last = attempt + 1 == attempts
+            try:
+                async with _track("stt"):   # TEMP-CONCURRENCY-TEST
+                    response = await self.http.post(
+                        f"{self.settings.hima_url}/v1/audio/transcriptions",
+                        data=data,
+                        files={"file": ("speech.wav", _wav_bytes(audio, VAD_RATE), "audio/wav")},
+                        timeout=self.settings.hima_timeout_s if self.settings.stt_retry else 30,
+                    )
+            except httpx.TimeoutException:
+                if not self.settings.stt_retry:
+                    raise
+                reason = f"no answer within {self.settings.hima_timeout_s:g} s"
+            else:
+                if response.status_code not in (503, 504) or not self.settings.stt_retry:
+                    break
+                reason = f"HTTP {response.status_code}"
+            if last:
+                raise STTBusy(reason + (" (after one retry)" if attempts > 1 else ""))
+            logger.info("turn %d: STT %s; retrying in %d ms", turn.id, reason, self.settings.stt_retry_delay_ms)
+            await asyncio.sleep(self.settings.stt_retry_delay_ms / 1000)
         response.raise_for_status()
         body = response.json()
         turn.stt_ms = (time.monotonic() - started) * 1000
@@ -731,10 +778,15 @@ class VoiceSession:
         if not text:
             return ""
         by = "pinned"
-        if pinned is None:
+        if pinned is None and self.settings.inline_reply_language:
+            by = "inline (read from the reply)"
+        elif pinned is None:
+            t_lang = time.monotonic()
             self.call_language, by = await self._reply_language(text)
+            turn.language_ms = (time.monotonic() - t_lang) * 1000
         await self._send({"type": "user.transcript", "turn_id": turn.id, "text": text, "source": "speech",
-                          "language": language, "reply_language": self.call_language, "reply_language_by": by,
+                          "language": language, "reply_language": None if by.startswith("inline") else self.call_language,
+                          "reply_language_by": by,
                           "stt_ms": round(turn.stt_ms)})
         logger.info("turn %d heard (%s, %.0f ms; reply in %s by %s): %s", turn.id, language, turn.stt_ms,
                     self.call_language, by, text)
@@ -805,6 +857,12 @@ class VoiceSession:
 
     def _reply_in_note(self) -> str:
         """Added to tool results so the reply language is read when the reply is written, not when the turn began."""
+        if self.settings.inline_reply_language and self.language_mode == "auto":
+            turn = self.turn
+            if turn is None or turn.reply_language is None:
+                return reply_language.INLINE_TOOL_NOTE
+            reply_in = LANGUAGE_NAMES.get(turn.reply_language, "English")
+            return f"\nReply to the caller in {reply_in} only."
         reply_in = LANGUAGE_NAMES.get(self.call_language, "English")
         return f"\nReply to the caller in {reply_in} only."
 
@@ -863,6 +921,7 @@ class VoiceSession:
         filler_checked = False
         finish_reason = None
         request_at = time.monotonic()
+        turn.llm_rounds += 1
         if turn.text and not turn.text.endswith(" "):
             turn.text += " "
 
@@ -883,6 +942,7 @@ class VoiceSession:
                 finish_reason = chunk["choices"][0].get("finish_reason") or finish_reason
                 if turn.llm_first_token_at is None and (delta.get("content") or delta.get("tool_calls")):
                     turn.llm_first_token_at = time.monotonic()
+                    turn.llm_ttft_ms = (turn.llm_first_token_at - request_at) * 1000
                     logger.info("turn %d: first LLM token after %.0f ms", turn.id, (turn.llm_first_token_at - request_at) * 1000)
                 piece = delta.get("content")
                 if piece and not message["content"]:
@@ -1011,6 +1071,19 @@ class VoiceSession:
 
     # -- text to speech --------------------------------------------------- #
 
+    def _segment_language(self, turn: Turn, seg: Segment) -> str:
+        """TTS language of a segment. Inline mode: read from the reply's script. The first segment with an Indian
+        script sets the turn's language (Latin-only text before it counts as English); a holding phrase only uses its
+        own script. Otherwise: the call language decided before the reply."""
+        if not (self.settings.inline_reply_language and self.language_mode == "auto"):
+            return self.call_language
+        lang = reply_language.language_of_reply(seg.text)
+        if seg.holding:
+            return lang or self.call_language
+        if lang and (lang != "en" or turn.reply_language is None):
+            turn.reply_language = lang
+        return turn.reply_language or self.call_language
+
     async def _speaker(self, turn: Turn) -> None:
         """Synthesise queued segments in order and stream their audio to the client."""
         while True:
@@ -1018,7 +1091,7 @@ class VoiceSession:
             if seg is None:
                 return
             text = normalize_for_speech(seg.text)
-            voice = self._voice_for_lang(self.call_language)
+            voice = self._voice_for_lang(self._segment_language(turn, seg))
             seg.audio_start_ms = turn.audio_ms
             carry = b""
             seg_t0, seg_first = time.monotonic(), True   # TEMP-CONCURRENCY-TEST
@@ -1037,6 +1110,8 @@ class VoiceSession:
                     async for chunk in response.aiter_bytes():
                         if seg_first:   # TEMP-CONCURRENCY-TEST
                             seg_first = False
+                            if turn.tts_first_ms is None:
+                                turn.tts_first_ms = (time.monotonic() - seg_t0) * 1000
                             turn.test_tts_first_ms += (time.monotonic() - seg_t0) * 1000
                         chunk = carry + chunk
                         usable = len(chunk) & ~1
@@ -1068,21 +1143,46 @@ class VoiceSession:
 
     # -- end of turn ------------------------------------------------------ #
 
+    def _short_answer_window(self, open_: bool) -> None:
+        """SHORT_ANSWER_VAD: after a question, catch a quick "yes" / "no" (C1). Opening it also resets the VAD's state, so
+        what it heard earlier in the call does not tip a borderline short answer either way."""
+        open_ = open_ and self.settings.short_answer_vad
+        if open_ == self.short_window:
+            return
+        self.short_window = open_
+        if open_:
+            if not self.detector.in_speech:
+                self.detector.reset()
+            self.detector.set_sensitivity(self.settings.short_vad_threshold, self.settings.short_vad_min_speech_ms)
+        else:
+            self.detector.set_sensitivity(self.settings.vad_threshold, self.settings.vad_min_speech_ms)
+
     async def _finish_turn(self, turn: Turn) -> None:
         turn.finished = True
         now = time.monotonic()
+        self._short_answer_window(turn.text.strip().endswith(("?", "？")))
+        if self.settings.inline_reply_language and self.language_mode == "auto" and turn.kind != "greeting":
+            spoken = " ".join(seg.text for seg in turn.segments if not seg.holding)
+            lang = reply_language.language_of_reply(spoken)
+            if lang:
+                turn.reply_language = self.call_language = lang
         metrics = {
             "stt_ms": round(turn.stt_ms) if turn.stt_ms is not None else None,
             "llm_first_token_ms": round((turn.llm_first_token_at - turn.started_at) * 1000) if turn.llm_first_token_at else None,
             "first_text_ms": round((turn.first_text_at - turn.started_at) * 1000) if turn.first_text_at else None,
             "first_audio_ms": round((turn.first_audio_at - turn.started_at) * 1000) if turn.first_audio_at else None,
             "generation_ms": round((now - turn.started_at) * 1000),
+            "language_ms": round(turn.language_ms) if turn.language_ms is not None else None,
+            "llm_ttft_ms": round(turn.llm_ttft_ms) if turn.llm_ttft_ms is not None else None,
+            "tts_first_ms": round(turn.tts_first_ms) if turn.tts_first_ms is not None else None,
+            "llm_rounds": turn.llm_rounds,
             # TEMP-CONCURRENCY-TEST
             "llm_ms": round(turn.test_llm_ms), "tts_ms": round(turn.test_tts_ms),
             "tts_first_chunk_ms": round(turn.test_tts_first_ms),
         }
         await self._send({"type": "assistant.done", "turn_id": turn.id, "text": turn.text.strip(),
-                          "audio_ms": round(turn.audio_ms), "tools": turn.tool_calls, "metrics": metrics})
+                          "audio_ms": round(turn.audio_ms), "tools": turn.tool_calls, "metrics": metrics,
+                          "reply_language": turn.reply_language or self.call_language})
         logger.info("turn %d done: %s | %s", turn.id, metrics, turn.text.strip()[:200])
         remaining = self.play_end_at - now
         if remaining > 0:

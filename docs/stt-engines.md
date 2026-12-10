@@ -58,6 +58,33 @@ Code: `agent/session.py` `_transcribe_hima`, `_reply_language`, `_history`; `age
 
 **Typed messages** in `auto` mode also go through the reply-language decision.
 
+**Call-language hint.** After the caller's first turn, the agent also sends `call_language=<the call's current language>`.
+- **The rule:** when the server has `HIMA_KEEP_MARGIN` above 0, it keeps that language unless Hima's own tag scores higher by more than the margin.
+- **Why:** this stops a mostly-English Malayalam line written in Telugu script from switching the call.
+- **Off by default:** with the default margin of 0 the server ignores the hint.
+
+**When the server is busy** (`STT_RETRY=true`): a 503, a 504 or no answer within `HIMA_TIMEOUT_S` is retried once after `STT_RETRY_DELAY_MS`. If that fails too, the agent sends `user.stt_unavailable` and says "Sorry, could you say that again?" in the call's language. The server answers 503 at once when its queue is full, and 504 when a request can't finish within its own timeout. It never computes requests whose client has gone.
+
+## Reply language: separate or inline
+
+`REPLY_LANG_MODE` (Hima, `auto` mode only):
+
+| | `separate` (default) | `inline` |
+|---|---|---|
+| Qwen requests per turn | 2: the language decision, then the reply | 1 |
+| How the reply language is set | the decision goes in the caller message's bracket, `[Hindi] (Reply only in Hindi. …)` | the system prompt carries the rules; the bracket only says the language so far, `[so far: Hindi]`, or `[so far: none yet]` on the first turn |
+| How the agent learns the language | from the decision | from the script of Qwen's reply: the dominant Indian script, or English if only Latin letters (`reply_language.language_of_reply`) |
+| TTS voice | the decided language | per sentence, from the reply's script. The first sentence with an Indian script fixes the turn's language; a holding phrase uses its own script. |
+| Added time before the reply starts | 0.3 s p50 / 0.5 s p95 (Step 4 end-to-end) | none |
+
+**The rules** are the same in both modes:
+- reply in the language of the caller's latest message
+- English words inside an Indian-language sentence don't make it English
+- a filler, yes or no, a name or a number keeps the language
+- a clear sentence in another language, or a request for another language, switches it
+
+Inline mode is behind the flag until its test (the Phase 2a reply-language set, run as full agent calls) has been reviewed.
+
 ## The Whisper path (`STT_ENGINE=whisper`)
 
 Unchanged from before the Hima work (`_transcribe`, `_whisper`): `verbose_json` from vLLM; a doubtful detection is re-run as Hindi or as the call's language; the reply language follows the script of the words.
