@@ -47,7 +47,7 @@ async def _serve(settings: Settings) -> None:
 
     lan = [a for a in local_addresses() if a != "127.0.0.1"]
     print("\nVoice agent is starting.", flush=True)
-    print(f"  Speech-to-text: {settings.stt_url}  ({settings.stt_model})")
+    print(f"  Speech-to-text: {settings.active_stt_url}  ({settings.active_stt_model}, STT_ENGINE={settings.stt_engine})")
     print(f"  LLM           : {settings.llm_url}  ({settings.llm_model})")
     print(f"  Text-to-speech: {settings.tts_url}  (ai4bharat/indic-parler-tts)")
     for address in lan:
@@ -63,7 +63,11 @@ async def _serve(settings: Settings) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # one line per health check otherwise
-    asyncio.run(_serve(Settings()))
+    settings = Settings()
+    if not settings.llm_url:
+        raise SystemExit("LLM_URL is not set. Put the LLM server's OpenAI-compatible base URL in .env "
+                         "(see .env.example), e.g. LLM_URL=http://<host>:8000/v1")
+    asyncio.run(_serve(settings))
 
 
 if __name__ == "__main__":

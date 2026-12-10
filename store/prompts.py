@@ -151,10 +151,31 @@ GREETING_CUE = (
 )
 
 
-def build_instructions(customer_name: str, tools_mode: str = "local", now: datetime | None = None) -> str:
+# The language rules for REPLY_LANG_MODE=separate (the default): the agent decides the reply language before the main
+# call and puts it in a bracket. In inline mode they are replaced by reply_language.INLINE_RULES (Step 4b, A1).
+_BRACKET_RULES = """\
+- Each caller message starts with the language for your reply, in brackets, for example "[Hindi]". \
+Your reply must be written only in that bracketed language, every turn, including after a tool result. \
+Never use English or any other language unless the bracket says English. Never repeat the bracketed tag.
+- Do not change language on your own. A few words in another language are not a reason to switch. \
+When the caller clearly asks to be spoken to in another language, call set_language first and then \
+reply in that language.
+"""
+
+
+def _inline(text: str) -> str:
+    from agent.reply_language import INLINE_RULES
+    assert _BRACKET_RULES in text, "the language rules in INSTRUCTIONS changed; update _BRACKET_RULES"
+    return text.replace(_BRACKET_RULES, INLINE_RULES + "\n- When the caller clearly asks to be spoken to in another "
+                        "language, call set_language first and then reply in that language.\n")
+
+
+def build_instructions(customer_name: str, tools_mode: str = "local", now: datetime | None = None,
+                       reply_lang_mode: str = "separate") -> str:
     now = now or datetime.now()
     today = f"{now.strftime('%A, %B')} {now.day}, {now.year}"
     rules = REMOTE_TOOL_RULES if tools_mode == "remote" else LOCAL_TOOL_RULES
-    return INSTRUCTIONS.format(
+    text = INSTRUCTIONS.format(
         agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, tool_rules=rules,
     )
+    return _inline(text) if reply_lang_mode == "inline" else text

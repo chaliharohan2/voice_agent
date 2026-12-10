@@ -94,6 +94,13 @@ class TurnDetector:
         self._silent_run = 0
         self._voiced_total = 0
 
+    def set_sensitivity(self, threshold: float, min_speech_ms: int) -> None:
+        """Change the start threshold and the voiced run needed to start a turn (the short-answer window, Step 4b C1)."""
+        self.threshold = threshold
+        self.release_threshold = max(threshold - 0.15, 0.05)
+        self.min_speech_frames = max(1, round(min_speech_ms / FRAME_MS))
+        self._pre_roll = deque(self._pre_roll, maxlen=self.pre_roll_frames + self.min_speech_frames)
+
     @property
     def in_speech(self) -> bool:
         return self._in_speech

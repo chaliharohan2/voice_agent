@@ -5,7 +5,7 @@ Browser talks to the agent over **one WebSocket**. Text frames are JSON events. 
 ```
 Browser  ──ws/wss──►  agent (:8080 / :8443)
                          │
-                         ├─ HTTP  Whisper STT   POST /v1/audio/transcriptions
+                         ├─ HTTP  STT           POST /v1/audio/transcriptions  (Hima server, or Whisper on vLLM: STT_ENGINE)
                          ├─ HTTP  Qwen LLM      POST /chat/completions  (stream)
                          └─ HTTP  Parler TTS    POST /v1/audio/speech   (stream PCM)
 ```
@@ -286,7 +286,13 @@ Utterance shorter than `MIN_UTTERANCE_MS` (default 250). Nothing is transcribed.
 }
 ```
 
+With `STT_ENGINE=hima`, a spoken transcript also has `reply_language` (the language the agent will answer in) and `reply_language_by` (`qwen`, `pinned`, or `script (Qwen did not answer)`); see `docs/stt-engines.md`.
+
 `source` is `"speech"` or `"typed"`. Typed messages have no `language` or `stt_ms`. This fills the pending bubble. Empty Whisper text on a long utterance becomes a spoken “sorry, I didn’t catch that” instead of this event.
+
+### `user.stt_unavailable`
+
+With `STT_RETRY=true`, when the STT server was busy or too slow twice. `{"type": "user.stt_unavailable", "turn_id": 3, "reason": "HTTP 503 (after one retry)"}`. The agent then speaks "Sorry, could you say that again?" in the call's language as an ordinary assistant turn.
 
 ### `assistant.text.delta`
 
@@ -325,10 +331,23 @@ Raw int16 LE PCM at **24000 Hz**. Several frames per sentence. The page plays th
     "generation_ms": 2100,
     "llm_ms": 1500,
     "tts_ms": 800,
-    "tts_first_chunk_ms": 180
-  }
+    "tts_first_chunk_ms": 180,
+    "language_ms": 310,
+    "llm_ttft_ms": 190,
+    "tts_first_ms": 240,
+    "llm_rounds": 1
+  },
+  "reply_language": "hi"
 }
 ```
+
+Per-stage times, each on its own (not counted from the end of speech):
+- `language_ms`: the separate reply-language call; null in inline mode or when pinned.
+- `llm_ttft_ms`: the first LLM round, from request to first token.
+- `tts_first_ms`: the turn's first TTS request, to its first audio chunk.
+- `llm_rounds`: how many LLM requests the turn made (tool calls add rounds).
+
+`reply_language` is the language the reply was spoken in.
 
 Generation finished. Playback may still be running; `state` stays `speaking` until the playback clock runs out, then becomes `listening`. The page posts `end` to the player so the jitter buffer can drain.
 
@@ -374,7 +393,11 @@ Shown as an error bubble. The socket stays up unless setup failed (unknown custo
 2. **Silero VAD** (`agent/vad.py`) runs on 32 ms frames at 16 kHz.
    - Speech probability stays above `VAD_THRESHOLD` (0.5) for `VAD_MIN_SPEECH_MS` (130) → `user.speech_started`, state `user_speaking`.
    - Silence for `VAD_SILENCE_MS` (600) and the utterance is at least 250 ms → `user.speech_stopped`.
-3. **Whisper.** The utterance is wrapped as a 16 kHz mono WAV and posted to `{STT_URL}/v1/audio/transcriptions` (`response_format=verbose_json`). If language is pinned, that code is sent. In `auto`, a bad detection is re-run as Hindi or the current call language. Result is `user.transcript`. State becomes `thinking`.
+3. **Speech to text** (`STT_ENGINE`, see `docs/stt-engines.md`). The utterance is wrapped as a 16 kHz mono WAV.
+   - **Hima** (default): posted to `{HIMA_URL}/v1/audio/transcriptions` (`model=hima`, `response_format=json`; `language` only if pinned). The server limits Hima to our 7 languages. In `auto`, a short separate Qwen call (`agent/reply_language.py`, 5 s timeout) then decides the reply language from the conversation.
+   - **Whisper**: posted to `{STT_URL}/v1/audio/transcriptions` (`response_format=verbose_json`). If language is pinned, that code is sent. In `auto`, a bad detection is re-run as Hindi or the current call language.
+
+   Result is `user.transcript`. State becomes `thinking`.
 4. **Qwen.** The transcript is appended as a user message (with the language and a gender hint). The agent streams `POST {LLM_URL}/chat/completions`. Each text delta is `assistant.text.delta`. A sentence splitter queues each finished sentence for TTS so speech starts before the full reply exists.
 5. **Tools.** If the stream includes tool calls, the agent sends `tool.call`, runs the tool locally (SQLite) or `POST {TOOLS_URL}/tools/run`, sends `tool.result` and `account.updated`, then asks the model again. If nothing has been spoken yet, a short holding phrase is synthesised first.
 6. **TTS.** For each sentence: `POST {TTS_URL}/v1/audio/speech` with `{ input, voice, sample_rate: 24000, temperature }`. The response is chunked raw PCM. The first chunk of the turn sends `assistant.audio.start` and state `speaking`. Every chunk is forwarded as a binary WebSocket frame.
