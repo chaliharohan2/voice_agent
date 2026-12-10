@@ -79,6 +79,16 @@ Or set `STT_ENGINE` in `.env`, then restart the agent. Details, and how the repl
 
 Everything is an environment variable; `.env` in the project folder is read at start-up, and real environment variables override it. The full list is in [docs/configuration.md](docs/configuration.md). Only `LLM_URL` is required.
 
+### Optional behaviour (all off by default)
+
+| flag | what it does | details |
+|---|---|---|
+| `REPLY_LANG_MODE=inline` | No separate reply-language request to Qwen. The main prompt carries the language rules, and the agent reads the reply's language (and each sentence's TTS voice) from its script. One Qwen request per turn instead of two. | [stt-engines.md](docs/stt-engines.md#reply-language-separate-or-inline) |
+| `STT_RETRY=true` | If the STT server is busy (503 / 504 / timeout), retry once, then say "Sorry, could you say that again?" in the call's language instead of failing the turn. | [stt-engines.md](docs/stt-engines.md) |
+| `SHORT_ANSWER_VAD=true` | After a question, the next turn starts on a shorter voiced run, so a quick "yes" / "no" isn't dropped. | [configuration.md](docs/configuration.md#turn-detection-vad) |
+
+The agent also sends the call's current language to the Hima server as a hint. The server uses it only when its `HIMA_KEEP_MARGIN` is set.
+
 ## Known temporary code
 
 - **`TEMP-CONCURRENCY-TEST` code** in `agent/`, `store/` and `server.py` (per-caller cases, `/api/test_metrics`, `/api/test_system`) supports a concurrency test and is meant to be removed later.
@@ -88,3 +98,4 @@ Everything is an environment variable; `.env` in the project folder is read at s
 
 - **27 Nov 2026:** Whisper version, the first commit on `main`.
 - **9 Dec 2026:** Hima STT engine behind `STT_ENGINE`. Chosen in the STT evaluation for code-switched Indian-language speech; see `REPORT_STEP4.md` in the STT project.
+- **10 Dec 2026:** Step 4b flags, all off by default: inline reply language, STT retry and fallback, short-answer VAD, the call-language hint, and per-stage timings in `assistant.done`.
