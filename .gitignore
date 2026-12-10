@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- voice agent (local files that must never be committed) ---
+.env
+.venv
+.venv-tts
+certs/
+data/
+logs/
+tests/audio/
+tests/output/

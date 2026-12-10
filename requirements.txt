@@ -1,0 +1,15 @@
+# Agent backend + Whisper on vLLM (DGX Spark, Python 3.12, aarch64, CUDA 13).
+#   uv venv --python 3.12 .venv
+#   uv pip install --python .venv/bin/python -r requirements.txt --torch-backend=auto
+vllm==0.32.0
+
+fastapi
+uvicorn
+websockets
+httpx
+numpy
+soxr
+soundfile
+onnxruntime
+cryptography
+psutil

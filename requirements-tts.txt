@@ -1,0 +1,15 @@
+# Indic Parler-TTS server (separate venv: parler-tts pins transformers 4.46, vLLM needs 5.x).
+#   uv venv --python 3.12 .venv-tts
+#   uv pip install --python .venv-tts/bin/python -r requirements-tts.txt \
+#       --override requirements-tts-overrides.txt --torch-backend=cu130
+# The override drops descript-audiotools' protobuf<5 pin (it is not used at runtime here).
+# Use the cu130 torch build on GB10: the cu128 builds run bf16 matmuls ~10x slower.
+torch==2.10.*
+torchaudio==2.10.*
+parler-tts @ git+https://github.com/huggingface/parler-tts.git
+protobuf>=5.28
+numpy
+soundfile
+soxr
+fastapi
+uvicorn

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Theobroma voice support</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Theobroma</h1>
+        <p>Voice support · Whisper → Qwen3.8 → Indic Parler-TTS</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="modelStatus" class="pill pill-wait">Checking model…</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="call card">
+      <div id="notice" class="notice" hidden></div>
+
+      <div class="stage">
+        <button id="callBtn" class="orb" data-state="idle" aria-label="Start call">
+          <span class="orb-ring"></span>
+          <span class="orb-core">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z"/></svg>
+          </span>
+        </button>
+        <div class="stage-text">
+          <div id="stateLabel" class="state-label">Start a call</div>
+          <div id="stateHint" class="state-hint">Click the microphone and talk to Bree, Theobroma's assistant.</div>
+        </div>
+        <div class="controls">
+          <button id="muteBtn" class="btn" disabled>Mute</button>
+          <button id="stopBtn" class="btn" disabled title="Stop the assistant talking">Interrupt</button>
+          <button id="hangupBtn" class="btn btn-danger" disabled>End call</button>
+        </div>
+        <label class="toggle" title="Pinning the language helps speech recognition. Whisper often mistakes Bengali for Hindi, so Bengali callers should pick Bengali.">
+          <span>Caller language</span>
+          <select id="languageSelect" aria-label="Caller language">
+            <option value="auto">Auto-detect</option>
+            <option value="en">English</option>
+            <option value="hi">Hindi</option>
+            <option value="bn">Bengali</option>
+            <option value="kn">Kannada</option>
+            <option value="te">Telugu</option>
+            <option value="ml">Malayalam</option>
+            <option value="ta">Tamil</option>
+          </select>
+        </label>
+        <label class="toggle" title="Speakers for the caller language. Auto-detect shows the English voices.">
+          <span>Voice</span>
+          <select id="voiceSelect" aria-label="Voice"></select>
+        </label>
+        <label class="toggle" title="Parler reads this description. Edit it to change pace, pitch, or tone.">
+          <span>Description</span>
+          <textarea id="voiceDesc" rows="2" aria-label="Voice description"></textarea>
+        </label>
+        <label class="toggle" title="Parler sampling temperature. 0 is the most steady. Higher sounds more varied.">
+          <span>TTS temperature</span>
+          <input id="ttsTemp" type="number" min="0" max="1.5" step="0.1" value="1" aria-label="TTS temperature">
+        </label>
+        <label class="toggle" title="Lets you talk over the assistant. Turn off if you use speakers and it keeps interrupting itself.">
+          <input type="checkbox" id="bargeIn" checked>
+          <span>Let me interrupt the assistant by speaking</span>
+        </label>
+      </div>
+
+      <div id="transcript" class="transcript" aria-live="polite">
+        <div class="empty" id="emptyState">
+          <p>The conversation will appear here.</p>
+          <p class="muted">Things to try:</p>
+          <ul id="suggestions"></ul>
+        </div>
+      </div>
+
+      <form id="textForm" class="textform">
+        <input id="textInput" type="text" placeholder="Or type a message…" autocomplete="off" disabled>
+        <button class="btn" type="submit" disabled id="textSend">Send</button>
+      </form>
+      <div id="metrics" class="metrics"></div>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <div class="card-head">
+          <h2>Signed in as</h2>
+          <select id="customerSelect" aria-label="Customer"></select>
+        </div>
+        <div id="customerCard" class="customer"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Complaints</h2>
+          <button id="resetBtn" class="link">Reset demo data</button>
+        </div>
+        <div id="cases" class="cases"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
