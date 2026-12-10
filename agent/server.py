@@ -72,7 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/health")
     async def health() -> dict:
         stt, llm, tts = await asyncio.gather(
-            _probe(app.state.http, f"{settings.stt_url}/health"),
+            _probe(app.state.http, f"{settings.active_stt_url}/health"),
             _probe(app.state.llm, "/models"),
             _probe(app.state.http, f"{settings.tts_url}/health"),
         )
@@ -81,7 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "agent": "ok",
             "model_server": "ready" if all(services.values()) else "unavailable",
             "services": {k: "ready" if v else "unavailable" for k, v in services.items()},
-            "models": {"stt": settings.stt_model, "llm": settings.llm_model, "tts": "ai4bharat/indic-parler-tts"},
+            "models": {"stt": settings.active_stt_model, "llm": settings.llm_model, "tts": "ai4bharat/indic-parler-tts"},
             "store": STORE_NAME,
             "assistant": AGENT_NAME,
             "tools": settings.tools_mode,

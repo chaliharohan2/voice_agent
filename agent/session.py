@@ -1,7 +1,9 @@
 """One live voice conversation, as a speech-to-text -> LLM -> text-to-speech cascade.
 
     client mic PCM ─► resample ─► VAD / turn detection ─► utterance
-        ─► Whisper large-v3-turbo (vLLM, local)              transcript + language
+        ─► Hima ASR on the batched STT server (STT_ENGINE=hima, default)  transcript + language
+           or Whisper large-v3-turbo (vLLM, local; STT_ENGINE=whisper)
+        ─► with Hima, the reply language is Qwen's decision (reply_language.py)
         ─► Qwen3.8-27B (vLLM, remote), streamed, with tools   text deltas, tool calls ─► store tools
         ─► sentence splitter ─► Indic Parler-TTS (local)      PCM chunks ─► client speaker
 
@@ -20,6 +22,7 @@ import contextlib
 import io
 import json
 import logging
+import re
 import time
 import uuid
 import wave
@@ -38,6 +41,7 @@ from store.db import STORE_NAME
 from store.tools import WRITE_TOOLS, StoreTools, account_snapshot, chat_tools_for, identify_caller, note_panel_cases
 
 from .config import Settings
+from . import reply_language
 from .text import LANGUAGES, SentenceSplitter, normalize_for_speech, voice_for
 from .vad import SAMPLE_RATE as VAD_RATE
 from .vad import SileroVAD, TurnDetector
@@ -97,6 +101,10 @@ NOT_HEARD = {
     "ml": "ക്ഷമിക്കണം, എനിക്ക് ശരിക്കും കേൾക്കാൻ കഴിഞ്ഞില്ല. ഒന്നുകൂടി പറയാമോ?",
     "ta": "மன்னிக்கவும், எனக்கு சரியாகக் கேட்கவில்லை. மீண்டும் ஒருமுறை சொல்ல முடியுமா?",
 }
+
+# The user-message prefix the agent adds for the model (see _run_turn); stripped for the reply-language history.
+_USER_PREFIX = re.compile(r"^\[[A-Za-z]+\] \(Reply only in [A-Za-z]+\.(?: You are [a-z]+; use [a-z]+ forms for yourself\.)?\) "
+                          r"(?:\[interrupted you[^\]]*\] )?")
 
 # Languages Whisper often reports for Hindi speech.
 WHISPER_ALIASES = {"ur": "hi", "ne": "hi", "mr": "hi"}
@@ -328,7 +336,7 @@ class VoiceSession:
         await self._send(
             {
                 "type": "session.ready",
-                "model": {"stt": self.settings.stt_model, "llm": self.settings.llm_model, "tts": "ai4bharat/indic-parler-tts"},
+                "model": {"stt": self.settings.active_stt_model, "llm": self.settings.llm_model, "tts": "ai4bharat/indic-parler-tts"},
                 "customer": self.customer,
                 "input_sample_rate": self.input_rate,
                 "output_sample_rate": OUTPUT_RATE,
@@ -621,6 +629,8 @@ class VoiceSession:
                         turn.finished = True
                         await self._settle_state()
                     return
+            elif self.settings.stt_engine == "hima" and self.language_mode == "auto":
+                self.call_language, _ = await self._reply_language(text or "")
             else:
                 self._note_language_from_text(text or "")
             # Tell the model which language the caller is speaking, and whether
@@ -670,6 +680,8 @@ class VoiceSession:
     # -- speech to text ------------------------------------------------- #
 
     async def _transcribe(self, turn: Turn, audio: np.ndarray, speech_ms: float) -> str:
+        if self.settings.stt_engine == "hima":
+            return await self._transcribe_hima(turn, audio)
         started = time.monotonic()
         if self.language_mode != "auto":
             text, _ = await self._whisper(audio, self.language_mode)
@@ -696,6 +708,63 @@ class VoiceSession:
                           "language": language, "stt_ms": round(turn.stt_ms)})
         logger.info("turn %d heard (%s, %.0f ms): %s", turn.id, language, turn.stt_ms, text)
         return text
+
+    async def _transcribe_hima(self, turn: Turn, audio: np.ndarray) -> str:
+        """Hima on the STT server (STT_ENGINE=hima). The server limits Hima to our 7 languages, so nothing is re-read
+        here; the language the agent replies in is Qwen's decision from the conversation (as tested in Phase 2a)."""
+        started = time.monotonic()
+        pinned = None if self.language_mode == "auto" else self.language_mode
+        data = {"model": self.settings.hima_model, "response_format": "json"}
+        if pinned:
+            data["language"] = pinned
+        async with _track("stt"):   # TEMP-CONCURRENCY-TEST
+            response = await self.http.post(
+                f"{self.settings.hima_url}/v1/audio/transcriptions",
+                data=data,
+                files={"file": ("speech.wav", _wav_bytes(audio, VAD_RATE), "audio/wav")},
+                timeout=30,
+            )
+        response.raise_for_status()
+        body = response.json()
+        turn.stt_ms = (time.monotonic() - started) * 1000
+        text, language = (body.get("text") or "").strip(), body.get("language")
+        if not text:
+            return ""
+        by = "pinned"
+        if pinned is None:
+            self.call_language, by = await self._reply_language(text)
+        await self._send({"type": "user.transcript", "turn_id": turn.id, "text": text, "source": "speech",
+                          "language": language, "reply_language": self.call_language, "reply_language_by": by,
+                          "stt_ms": round(turn.stt_ms)})
+        logger.info("turn %d heard (%s, %.0f ms; reply in %s by %s): %s", turn.id, language, turn.stt_ms,
+                    self.call_language, by, text)
+        return text
+
+    # -- reply language (with Hima) --------------------------------------- #
+
+    def _history(self) -> list[tuple[str, str]]:
+        """What was said so far, without the notes added for the model."""
+        out = []
+        for m in self.messages:
+            content = m.get("content")
+            if m["role"] == "user" and content and content != TOOL_NUDGE:
+                out.append(("Caller", _USER_PREFIX.sub("", content)))
+            elif m["role"] == "assistant" and content:
+                out.append(("Agent", content))
+        return out
+
+    async def _reply_language(self, text: str) -> tuple[str, str]:
+        """(language, who decided): Qwen, or the script of the words if Qwen does not answer within 5 s."""
+        before = self.call_language
+        try:
+            response = await self.llm.post("/chat/completions", timeout=5,
+                                           json=reply_language.payload(self.settings.llm_model, self._history(), before, text))
+            response.raise_for_status()
+            return reply_language.parse(response.json()["choices"][0]["message"]["content"], before), "qwen"
+        except Exception as exc:   # noqa: BLE001
+            lang = voice_for(text, before) or before
+            logger.warning("language decision failed (%s); using the script: %s", exc, lang)
+            return lang, "script (Qwen did not answer)"
 
     async def _whisper(self, audio: np.ndarray, language: str | None) -> tuple[str, str | None]:
         data = {"model": self.settings.stt_model, "response_format": "verbose_json", "temperature": "0"}

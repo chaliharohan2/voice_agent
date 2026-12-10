@@ -46,9 +46,24 @@ class Settings:
     http_port: int = field(default_factory=lambda: int(_env("AGENT_HTTP_PORT", "8080")))
     https_port: int = field(default_factory=lambda: int(_env("AGENT_HTTPS_PORT", "8443")))
 
-    # Speech to text: Whisper large-v3-turbo on vLLM (local).
+    # Speech to text. STT_ENGINE picks the recognizer (Step 4 of the STT evaluation, 9 Dec 2026):
+    #   "hima"     Hima ASR on the batched STT server (stt_codeswitch_testing/serving, Ray Serve), limited to our
+    #              7 languages; the reply language is then decided by Qwen from the conversation (agent/reply_language.py).
+    #   "whisper"  Whisper large-v3-turbo on vLLM (local), exactly as before.
+    stt_engine: str = field(default_factory=lambda: _env("STT_ENGINE", "hima").strip().lower())
+    hima_url: str = field(default_factory=lambda: _env("HIMA_URL", "http://127.0.0.1:8040"))
+    hima_model: str = field(default_factory=lambda: _env("HIMA_MODEL", "hima"))
+    # Whisper large-v3-turbo on vLLM (local), used when STT_ENGINE=whisper.
     stt_url: str = field(default_factory=lambda: _env("STT_URL", "http://127.0.0.1:8092"))
     stt_model: str = field(default_factory=lambda: _env("STT_MODEL", "voice-cascade-whisper"))
+
+    @property
+    def active_stt_url(self) -> str:
+        return self.hima_url if self.stt_engine == "hima" else self.stt_url
+
+    @property
+    def active_stt_model(self) -> str:
+        return self.hima_model if self.stt_engine == "hima" else self.stt_model
 
     # Language model: Qwen3.8-27B on a remote vLLM server (OpenAI-compatible).
     llm_url: str = field(default_factory=lambda: _env("LLM_URL", ""))
