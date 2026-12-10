@@ -196,6 +196,7 @@ class VoiceSession:
             threshold=settings.vad_threshold,
             min_speech_ms=settings.vad_min_speech_ms,
             silence_ms=settings.vad_silence_ms,
+            refresh_s=settings.vad_refresh_s,
         )
         self.conn = db.connect(settings.db_path)
         self.customer_id = 1

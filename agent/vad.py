@@ -74,6 +74,7 @@ class TurnDetector:
         silence_ms: int = 700,
         pre_roll_ms: int = 900,
         max_utterance_s: float = 30.0,
+        refresh_s: float = 0.0,
     ) -> None:
         self.vad = vad
         self.threshold = threshold
@@ -82,6 +83,10 @@ class TurnDetector:
         self.silence_frames = max(1, round(silence_ms / FRAME_MS))
         self.pre_roll_frames = max(1, round(pre_roll_ms / FRAME_MS))
         self.max_frames = int(max_utterance_s * 1000 / FRAME_MS)
+        # Silero's recurrent state drifts after speech and through long quiet, and then misses short answers
+        # (56% of real yes/no clips caught after a caller line + 12 s of quiet, 92% with a fresh state). With
+        # refresh_s > 0 the state is renewed after that long without a voiced frame, outside speech (Step 4b C1).
+        self.refresh_frames = round(refresh_s * 1000 / FRAME_MS) if refresh_s > 0 else 0
         self.reset()
 
     def reset(self) -> None:
@@ -93,6 +98,7 @@ class TurnDetector:
         self._voiced_run = 0
         self._silent_run = 0
         self._voiced_total = 0
+        self._quiet = 0
 
     def set_sensitivity(self, threshold: float, min_speech_ms: int) -> None:
         """Change the start threshold and the voiced run needed to start a turn (the short-answer window, Step 4b C1)."""
@@ -120,6 +126,14 @@ class TurnDetector:
         return events
 
     def _step(self, frame: np.ndarray) -> TurnEvent | None:
+        if self.refresh_frames and not self._in_speech and self._quiet >= self.refresh_frames:
+            self._state = self.vad.new_state()
+            self._quiet = 0
+        event = self._detect(frame)
+        self._quiet = 0 if (self._in_speech or self._voiced_run) else self._quiet + 1
+        return event
+
+    def _detect(self, frame: np.ndarray) -> TurnEvent | None:
         prob, self._state = self.vad.probability(frame.astype(np.float32) / 32768.0, self._state)
 
         if not self._in_speech:

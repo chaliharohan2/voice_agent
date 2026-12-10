@@ -104,6 +104,9 @@ class Settings:
     # Short-answer window (Step 4b C1): after a reply that ends in a question, the next turn starts on a shorter,
     # slightly weaker voiced run and may be shorter, so a quick "yes" / "no" is not lost. Off by default.
     # Measured on 747 yes/no clips and 800 noise clips: results/step4b/vad_short (stt_codeswitch_testing).
+    # Renew Silero's state after this many seconds without voice (0 = never). 4 s: short answers after a quiet spell
+    # caught as by a fresh detector (92% vs 56%), noise let through 25% -> 27%. results/step4b/vad_short/refresh.md
+    vad_refresh_s: float = field(default_factory=lambda: float(_env("VAD_REFRESH_S", "0")))
     short_answer_vad: bool = field(default_factory=lambda: _flag("SHORT_ANSWER_VAD", False))
     short_vad_threshold: float = field(default_factory=lambda: float(_env("SHORT_VAD_THRESHOLD", "0.5")))
     short_vad_min_speech_ms: int = field(default_factory=lambda: int(_env("SHORT_VAD_MIN_SPEECH_MS", "64")))

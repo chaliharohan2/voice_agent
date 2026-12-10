@@ -35,6 +35,7 @@ All settings are environment variables, read once at start-up by `agent/config.p
 | `VAD_MIN_SPEECH_MS` | `130` | voiced time needed to start a turn |
 | `VAD_SILENCE_MS` | `600` | silence that ends a turn |
 | `MIN_UTTERANCE_MS` | `250` | utterances with less voiced time are dropped |
+| `VAD_REFRESH_S` | `0` (off) | Renew Silero's state after this many seconds without voice, outside speech. Its state drifts after the caller speaks and through long quiet, such as the agent talking, and it then misses short answers. Real yes/no answers after a caller line plus 12 s of quiet: 56% caught without a refresh, 92% with `4`, the same as a fresh detector. Noise starting a turn: 25% → 27%. |
 | `SHORT_ANSWER_VAD` | `false` | After a reply that ends in a question, the next turn uses the settings below, and the VAD's state is reset, so a quick "yes" / "no" isn't lost. |
 | `SHORT_VAD_THRESHOLD` | `0.5` | speech threshold in that window |
 | `SHORT_VAD_MIN_SPEECH_MS` | `64` | voiced run that starts a turn in that window |

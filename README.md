@@ -85,6 +85,7 @@ Everything is an environment variable; `.env` in the project folder is read at s
 |---|---|---|
 | `REPLY_LANG_MODE=inline` | No separate reply-language request to Qwen. The main prompt carries the language rules, and the agent reads the reply's language (and each sentence's TTS voice) from its script. One Qwen request per turn instead of two. | [stt-engines.md](docs/stt-engines.md#reply-language-separate-or-inline) |
 | `STT_RETRY=true` | If the STT server is busy (503 / 504 / timeout), retry once, then say "Sorry, could you say that again?" in the call's language instead of failing the turn. | [stt-engines.md](docs/stt-engines.md) |
+| `VAD_REFRESH_S=4` | Renew the VAD's state after 4 s of quiet. Without it, a short "yes" after the agent has been talking is often missed (56% caught, against 92%). | [configuration.md](docs/configuration.md#turn-detection-vad) |
 | `SHORT_ANSWER_VAD=true` | After a question, the next turn starts on a shorter voiced run, so a quick "yes" / "no" isn't dropped. | [configuration.md](docs/configuration.md#turn-detection-vad) |
 
 The agent also sends the call's current language to the Hima server as a hint. The server uses it only when its `HIMA_KEEP_MARGIN` is set.
