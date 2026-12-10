@@ -57,6 +57,21 @@ class Settings:
     stt_url: str = field(default_factory=lambda: _env("STT_URL", "http://127.0.0.1:8092"))
     stt_model: str = field(default_factory=lambda: _env("STT_MODEL", "voice-cascade-whisper"))
 
+    # How the reply language is chosen with Hima in auto mode (Step 4b, A1):
+    #   "separate"  a short Qwen call before the main one decides it (agent/reply_language.py); the default for now.
+    #   "inline"    no extra call: the main prompt carries the language rules, and the language is read from the
+    #               script of Qwen's reply (also the TTS voice).
+    # When the STT server is busy (503) or too slow (504 / timeout): retry once after STT_RETRY_DELAY_MS, then say
+    # "Sorry, could you say that again?" in the call's language instead of failing the turn (Step 4b, A2). Off by default.
+    stt_retry: bool = field(default_factory=lambda: _flag("STT_RETRY", False))
+    stt_retry_delay_ms: int = field(default_factory=lambda: int(_env("STT_RETRY_DELAY_MS", "300")))
+    hima_timeout_s: float = field(default_factory=lambda: float(_env("HIMA_TIMEOUT_S", "3.5")))   # above the server's 2.5 s
+    reply_lang_mode: str = field(default_factory=lambda: _env("REPLY_LANG_MODE", "separate").strip().lower())
+
+    @property
+    def inline_reply_language(self) -> bool:
+        return self.stt_engine == "hima" and self.reply_lang_mode == "inline"
+
     @property
     def active_stt_url(self) -> str:
         return self.hima_url if self.stt_engine == "hima" else self.stt_url
@@ -86,6 +101,13 @@ class Settings:
     vad_min_speech_ms: int = field(default_factory=lambda: int(_env("VAD_MIN_SPEECH_MS", "130")))
     vad_silence_ms: int = field(default_factory=lambda: int(_env("VAD_SILENCE_MS", "600")))
     min_utterance_ms: int = field(default_factory=lambda: int(_env("MIN_UTTERANCE_MS", "250")))
+    # Short-answer window (Step 4b C1): after a reply that ends in a question, the next turn starts on a shorter,
+    # slightly weaker voiced run and may be shorter, so a quick "yes" / "no" is not lost. Off by default.
+    # Measured on 747 yes/no clips and 800 noise clips: results/step4b/vad_short (stt_codeswitch_testing).
+    short_answer_vad: bool = field(default_factory=lambda: _flag("SHORT_ANSWER_VAD", False))
+    short_vad_threshold: float = field(default_factory=lambda: float(_env("SHORT_VAD_THRESHOLD", "0.5")))
+    short_vad_min_speech_ms: int = field(default_factory=lambda: int(_env("SHORT_VAD_MIN_SPEECH_MS", "64")))
+    short_min_utterance_ms: int = field(default_factory=lambda: int(_env("SHORT_MIN_UTTERANCE_MS", "150")))
 
     # Play a short "One moment, please" clip while a tool call is in progress
     # (only if nothing has been said yet in that turn).
