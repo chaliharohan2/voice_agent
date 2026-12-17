@@ -345,7 +345,8 @@ class VoiceSession:
 
     async def _start_conversation(self) -> None:
         self.messages = [{"role": "system", "content": build_instructions(self.customer["name"], self.settings.tools_mode,
-                                                                              reply_lang_mode="inline" if self.settings.inline_reply_language else "separate")}]
+                                                                              reply_lang_mode="inline" if self.settings.inline_reply_language else "separate",
+                                                                              timezone=self.settings.call_timezone)}]
         await self._send(
             {
                 "type": "session.ready",

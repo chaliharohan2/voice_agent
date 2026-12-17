@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .db import STORE_NAME
 
@@ -59,6 +60,8 @@ the note.
 
 {tool_rules}
 - Only help with {store} complaints and case status. Politely decline anything else.
+
+The time at the start of this call is {time}.
 """
 
 LOCAL_TOOL_RULES = """\
@@ -171,11 +174,15 @@ def _inline(text: str) -> str:
 
 
 def build_instructions(customer_name: str, tools_mode: str = "local", now: datetime | None = None,
-                       reply_lang_mode: str = "separate") -> str:
-    now = now or datetime.now()
+                       reply_lang_mode: str = "separate", timezone: str = "Asia/Kolkata") -> str:
+    now = now or datetime.now(ZoneInfo(timezone))
     today = f"{now.strftime('%A, %B')} {now.day}, {now.year}"
+    # The time goes at the very end of the prompt: it changes every minute, and vLLM's prefix cache
+    # can only reuse the part of the prompt before the first difference.
+    zone = f" {now.tzname()}" if now.tzname() else ""
+    time = f"{now.hour % 12 or 12}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}{zone}"
     rules = REMOTE_TOOL_RULES if tools_mode == "remote" else LOCAL_TOOL_RULES
     text = INSTRUCTIONS.format(
-        agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, tool_rules=rules,
+        agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, time=time, tool_rules=rules,
     )
     return _inline(text) if reply_lang_mode == "inline" else text
