@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Record yes/no words</title>
+<style>
+ body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color:#222}
+ h1{font-size:1.4rem} label{display:block;margin:.6rem 0 .2rem} input,select{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}
+ .card{border:1px solid #ccc;border-radius:10px;padding:1.2rem;margin-top:1.2rem;text-align:center}
+ .word{font-size:2.6rem;margin:.4rem 0} .hint{color:#555} .ctx{color:#666;font-style:italic;margin-bottom:.6rem}
+ button{font:inherit;padding:.6rem 1.2rem;margin:.3rem;border-radius:8px;border:1px solid #888;background:#f4f4f4;cursor:pointer}
+ button.rec{background:#c62828;color:#fff;border-color:#c62828} button:disabled{opacity:.5;cursor:default}
+ .meter{height:8px;background:#eee;border-radius:4px;margin:.6rem 0;overflow:hidden} .meter div{height:100%;width:0;background:#2e7d32}
+ .status{min-height:1.5em;color:#555} .done{color:#2e7d32} .err{color:#c62828} small{color:#666}
+</style></head><body>
+<h1>Record yes/no words</h1>
+<p>Each word is shown 3 times. Say it the way you would answer a phone agent who just asked
+<i>"Shall I cancel your order?"</i> Speak normally; don't over-pronounce. About 5 minutes per language.</p>
+<label>Your name (only used to group your recordings)</label><input id="speaker" autocomplete="name">
+<label>Language to record</label><select id="lang"></select>
+<label>Your first language</label><input id="native" placeholder="e.g. Kannada">
+<button id="start">Start</button>
+<div class="card" id="card" hidden>
+ <div class="ctx">Agent: "Shall I cancel your order?"</div>
+ <div class="word" id="word"></div><div class="hint" id="hint"></div>
+ <div><small id="pos"></small></div>
+ <div class="meter"><div id="lvl"></div></div>
+ <button id="rec" class="rec">Record</button><button id="redo" disabled>Redo last</button><button id="skip">Skip</button>
+ <div class="status" id="status"></div>
+ <small>Press Record, wait a moment, say the word, wait a moment, press Stop (or use the space bar).</small>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const TAKES = 3;
+let W = {}, queue = [], pos = 0, ctx, node, stream, chunks = [], recording = false, last = null;
+fetch('/api/yesno/words').then(r => r.json()).then(w => {
+  W = w; const names = {en:'English',hi:'Hindi',kn:'Kannada',te:'Telugu',ml:'Malayalam',ta:'Tamil',bn:'Bengali'};
+  for (const k of Object.keys(w)) $('lang').add(new Option(names[k] || k, k));
+  $('speaker').value = localStorage.yesnoSpeaker || ''; $('native').value = localStorage.yesnoNative || '';
+});
+async function mic() {
+  if (stream) return;
+  stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  ctx = new AudioContext(); await ctx.audioWorklet.addModule('/static/worklets.js');
+  node = new AudioWorkletNode(ctx, 'mic-capture');
+  node.port.onmessage = e => {
+    $('lvl').style.width = Math.min(100, e.data.level * 400) + '%';
+    if (recording) chunks.push(new Int16Array(e.data.pcm));
+  };
+  ctx.createMediaStreamSource(stream).connect(node);
+}
+function show() {
+  if (pos >= queue.length) { $('word').textContent = 'Done, thank you!'; $('hint').textContent = 'You can pick another language above and press Start again.';
+    $('pos').textContent = ''; $('rec').disabled = true; $('skip').disabled = true; return; }
+  const [lang, i, take] = queue[pos], [text, , hint] = W[lang][i];
+  $('word').textContent = text; $('hint').textContent = text === hint ? '' : `(${hint})`;
+  $('pos').textContent = `word ${i + 1} of ${W[lang].length}, take ${take} of ${TAKES} · ${pos + 1}/${queue.length}`;
+  $('rec').disabled = false; $('skip').disabled = false;
+}
+$('start').onclick = async () => {
+  const sp = $('speaker').value.trim(); if (!sp) { alert('Please enter your name'); return; }
+  localStorage.yesnoSpeaker = sp; localStorage.yesnoNative = $('native').value.trim();
+  try { await mic(); } catch (e) { alert('Microphone not available: ' + e.message); return; }
+  const lang = $('lang').value; queue = [];
+  for (let t = 1; t <= TAKES; t++) for (let i = 0; i < W[lang].length; i++) queue.push([lang, i, t]);
+  pos = 0; $('card').hidden = false; $('status').textContent = ''; show();
+};
+function wav(pcm, rate) {
+  const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b), s = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, 'data'); v.setUint32(40, pcm.length * 2, true); new Int16Array(b, 44).set(pcm); return new Blob([b], {type: 'audio/wav'});
+}
+async function send(item, pcm) {
+  const [lang, i, take] = item, f = new FormData();
+  f.append('file', wav(pcm, ctx.sampleRate), 'take.wav'); f.append('speaker', $('speaker').value.trim());
+  f.append('lang', lang); f.append('word', i); f.append('take', take); f.append('native', $('native').value.trim());
+  const r = await fetch('/api/yesno/upload', {method: 'POST', body: f});
+  const j = await r.json().catch(() => ({}));
+  $('status').className = 'status ' + (r.ok ? 'done' : 'err');
+  $('status').textContent = r.ok ? `Saved (${j.seconds} s)` : `Not saved: ${j.detail || r.status}. Press "Redo last".`;
+  return r.ok;
+}
+$('rec').onclick = async () => {
+  if (!recording) { chunks = []; recording = true; $('rec').textContent = 'Stop'; $('status').className = 'status'; $('status').textContent = 'Recording…'; return; }
+  recording = false; $('rec').textContent = 'Record';
+  const n = chunks.reduce((a, c) => a + c.length, 0), pcm = new Int16Array(n); let o = 0; for (const c of chunks) { pcm.set(c, o); o += c.length; }
+  last = queue[pos]; $('redo').disabled = false; pos++; show(); await send(last, pcm);
+};
+$('redo').onclick = () => { if (!last) return; queue.splice(pos, 0, last); last = null; $('redo').disabled = true; show(); };
+$('skip').onclick = () => { pos++; show(); };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !$('card').hidden && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('rec').click(); } });
+</script></body></html>

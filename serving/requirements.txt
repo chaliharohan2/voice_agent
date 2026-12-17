@@ -1,0 +1,18 @@
+# Serving environment (aarch64 GB10 / x86 RTX Pro 6000): torch and torchaudio from https://download.pytorch.org/whl/cu130
+# uv venv serving/.venv --python 3.12; uv pip install --python serving/.venv/bin/python -r serving/requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130
+# ray[serve] extras: install "ray[serve]==2.61.0"
+accelerate==1.16.0
+fastapi==0.166.0
+numpy==2.5.5
+pydantic==2.14.4
+python-multipart==0.0.34
+ray[serve]==2.61.0
+safetensors==0.8.0
+sentencepiece==0.2.3
+soundfile==0.14.0
+starlette==1.10.0
+tokenizers==0.23.3
+torch==2.14.1+cu130
+torchaudio==2.11.0+cu130
+transformers==5.25.1
+uvicorn==0.56.0
