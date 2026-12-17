@@ -49,6 +49,7 @@ All settings are environment variables, read once at start-up by `agent/config.p
 | `LLM_THINKING` | `false` | Qwen thinking mode |
 | `LLM_TEMPERATURE` | `0.6` | sampling temperature |
 | `MAX_OUTPUT_TOKENS` | `400` | reply limit |
+| `CALL_TIMEZONE` | `Asia/Kolkata` | time zone of the date and time in the prompt (an IANA name), whatever the server clock is set to |
 
 ## Text to speech
 

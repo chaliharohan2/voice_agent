@@ -86,6 +86,8 @@ class Settings:
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY", _env("VLLM_API_KEY", "")))
     llm_thinking: bool = field(default_factory=lambda: _flag("LLM_THINKING", False))
     llm_temperature: float = field(default_factory=lambda: float(_env("LLM_TEMPERATURE", "0.6")))
+    # Time zone for the date and time in the prompt (not the server clock's, which may be UTC).
+    call_timezone: str = field(default_factory=lambda: _env("CALL_TIMEZONE", "Asia/Kolkata"))
     max_output_tokens: int = field(default_factory=lambda: int(_env("MAX_OUTPUT_TOKENS", "400")))
 
     # Text to speech: Indic Parler-TTS (local, tts_server/).
