@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The speech model test frontend.   usage: frontend/ctl.sh start | stop | status
 # Starts the memory watchdog, the speech models, one voice model and the web page (https :8443, http :8080).
-# COUNTRY picks what is loaded at the start: in (default: Flex, Hima, Whisper, Parler), th, my or gulf (that country's
+# COUNTRY picks what is loaded at the start: in (default: Flex, Hima, Whisper, Parler), th, my, gulf, or za-<language> for South
+# Africa (za-zu, za-xh, za-st, za-tn, za-ts, za-af, za-en; za = za-zu) (that country's
 # default models, see agent/markets.py). Everything else is
 # loaded from the page. MODELS="..." and TTS=... override the choice; COUNTRY=none loads nothing.
 # The agent runs in AGENT_VENV (default: voice_agent_cascade's environment, used read-only).
@@ -27,8 +28,9 @@ stop_one() {
 }
 case "${COUNTRY:-in}" in
   in) M="flex hima w0" T=parler;;
-  th|my|gulf) read -r M T < <(python3 -c "from agent.markets import MARKETS as m; print(m['$COUNTRY']['stt'], m['$COUNTRY']['tts'])");;
-  none) M="" T="";;  *) echo "COUNTRY must be in, th, my, gulf or none"; exit 1;;
+  th|my|gulf|za-zu|za-xh|za-st|za-tn|za-ts|za-af|za-en) IFS='|' read -r M T < <(python3 -c "from agent.markets import MARKETS as m; print(m['$COUNTRY']['stt'] + ' ' + m['$COUNTRY']['compare'] + '|' + m['$COUNTRY']['tts'])");;
+  za) COUNTRY=za-zu; IFS='|' read -r M T < <(python3 -c "from agent.markets import MARKETS as m; print(m['za-zu']['stt'] + ' ' + m['za-zu']['compare'] + '|' + m['za-zu']['tts'])");;
+  none) M="" T="";;  *) echo "COUNTRY must be in, th, my, gulf, za (= za-zu), za-zu, za-xh, za-st, za-tn, za-ts, za-af, za-en or none"; exit 1;;
 esac
 case "$1" in
 start)

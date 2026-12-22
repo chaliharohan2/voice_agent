@@ -138,10 +138,12 @@ def main():
     child = start_lm(*lm, a.port + 100) if lm else None
     try:
         # address="local": always a Ray of its own, so one model can be stopped without touching the others
-        ray.init(address="local", num_cpus=8, num_gpus=1, object_store_memory=200 << 20, include_dashboard=False, logging_level="WARNING",
-                 runtime_env={"env_vars": {"PYTHONPATH": str(HERE), "HF_HUB_OFFLINE": os.environ["HF_HUB_OFFLINE"], "STTEVAL_JOB": "1", "TOKENIZERS_PARALLELISM": "false"}})
+        ray.init(address="local", num_cpus=max(8, 2 * int(os.environ.get("SERVE_REPLICAS", "1")) + 2), num_gpus=1, object_store_memory=200 << 20, include_dashboard=False, logging_level="WARNING",
+                 runtime_env={"env_vars": {"PYTHONPATH": str(HERE), "HF_HUB_OFFLINE": os.environ["HF_HUB_OFFLINE"], "STTEVAL_JOB": "1", "TOKENIZERS_PARALLELISM": "false",
+                 **{k: os.environ[k] for k in ("SEMA_STEPS", "SEMA_SPEED") if k in os.environ}}})
         serve.start(http_options={"host": "127.0.0.1", "port": a.port}, logging_config={"enable_access_log": False, "log_level": "WARNING"})
-        options = {"ray_actor_options": {"num_cpus": 2, "num_gpus": 1 if engine.gpu else 0}}
+        copies = int(os.environ.get("SERVE_REPLICAS", "1"))       # copies of the model on the one GPU, requests spread over them
+        options = {"num_replicas": copies, "ray_actor_options": {"num_cpus": 2, "num_gpus": (1 / copies) if engine.gpu else 0}}
         serve.run(Server.options(**options).bind(a.key, f"http://127.0.0.1:{a.port + 100}" if lm else None), name=a.key, route_prefix="/")
         print(f"{a.key} up on :{a.port}", flush=True)
         while not stop.wait(1):

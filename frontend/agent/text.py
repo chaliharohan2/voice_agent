@@ -244,20 +244,40 @@ def arabic_number(n: int) -> str:
     return " و".join(parts)
 
 
+_AF_ONES = ["nul", "een", "twee", "drie", "vier", "vyf", "ses", "sewe", "agt", "nege", "tien", "elf", "twaalf", "dertien", "veertien",
+            "vyftien", "sestien", "sewentien", "agtien", "negentien"]
+_AF_TENS = ["", "", "twintig", "dertig", "veertig", "vyftig", "sestig", "sewentig", "tagtig", "negentig"]
+
+
+def afrikaans_number(n: int) -> str:
+    if n < 20:
+        return _AF_ONES[n]
+    if n < 100:
+        return _AF_TENS[n // 10] if not n % 10 else f"{_AF_ONES[n % 10]} en {_AF_TENS[n // 10]}"
+    for size, name in ((10**6, "miljoen"), (1000, "duisend"), (100, "honderd")):
+        if n >= size:
+            k, rest = divmod(n, size)
+            head = name if k == 1 and size < 10**6 else f"{afrikaans_number(k)} {name}" if size == 10**6 or k >= 20 else f"{afrikaans_number(k)}{name}"
+            return head + (f" {afrikaans_number(rest)}" if rest else "")
+    return str(n)
+
+
 _EASTERN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫٬٪", "0123456789.,%")
 _MONEY_AFTER = re.compile(r"(\d[\d,]*(?:\.\d{1,2})?)\s*\$")      # 129.99$, as some write it
 _SPELL = {"ar": (arabic_number, _AR_ONES, " ", "دولار", "سنت", "فاصلة", "بالمية"),
           "ms": (malay_number, _MS_ONES, " ", "dolar", "sen", "perpuluhan", "peratus"),
+          "af": (afrikaans_number, _AF_ONES[:10], " ", "dollar", "sent", "komma", "persent"),
           "th": (thai_number, _TH_ONES, "", "ดอลลาร์", "เซ็นต์", "จุด", "เปอร์เซ็นต์")}
 
 
 def normalize_for_market(text: str, language: str) -> str:
-    """normalize_for_speech for a sentence in Thai, Malay or Arabic; English sentences go through the original."""
-    if language not in ("th", "ms", "ar"):
+    """normalize_for_speech for a sentence in Thai, Malay, Arabic or Afrikaans; English sentences, and the other South African
+    languages (whose callers mostly say amounts in English), go through the original."""
+    if language not in _SPELL:
         return normalize_for_speech(text)
     text = _EMOJI.sub("", _MARKDOWN.sub("", _BULLET.sub("", text))).translate(_EASTERN_DIGITS)
     words, ones, gap, dollar, cent, point, percent = _SPELL[language]
-    also = " و" if language == "ar" else " "
+    also = {"ar": " و", "af": " en "}.get(language, " ")
 
     def number(m: re.Match) -> str:
         raw = m.group(0).replace(",", "")

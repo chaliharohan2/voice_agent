@@ -4,8 +4,9 @@
 #   ray    Ray Serve + PyTorch           STT: Tiny Malaysian (sherpa-onnx), Paxa; TTS codecs: DistilCodec, NeuCodec; OmniVoice
 #   nemo   Ray Serve + NeMo 907edfd      STT: Typhoon streaming Nemotron
 #   qtts   Ray Serve + qwen-tts          TTS: Emirati fine-tune of Qwen3-TTS
+#   f5     Ray Serve + f5-tts 1.1.22      TTS: Sema Afro TTS (South Africa)
 # The STT models vLLM supports run on the existing vLLM 0.32 environment (voice_agent_theobroma/.venv, read-only).
-# usage: intl/setup_envs.sh [omni ray nemo qtts]
+# usage: intl/setup_envs.sh [omni ray nemo qtts f5]
 set -u
 cd "$(dirname "$0")"
 TORCH="--index-url https://download.pytorch.org/whl/cu130"
@@ -21,6 +22,7 @@ for e in ${@:-omni ray nemo qtts}; do
   ray)  uv pip install -q torch torchaudio $TORCH && uv pip install -q "ray[serve]==2.61.0" sherpa-onnx soundfile soxr httpx python-multipart safetensors huggingface_hub \
           "neucodec" "torchao==0.14.1" omnivoice librosa einops einx loguru PyYAML tqdm vector_quantize_pytorch matplotlib wandb tensorboard && uv pip install -q --no-deps ./repos/DistilCodec ;;
   nemo) uv pip install -q torch torchaudio $TORCH && uv pip install -q -e "./repos/NeMo[asr]" && uv pip install -q "ray[serve]==2.61.0" soundfile soxr python-multipart ;;
+  f5)   uv pip install -q torch torchaudio $TORCH && uv pip install -q f5-tts==1.1.22 "ray[serve]==2.61.0" soundfile soxr python-multipart ;;
   qtts) uv pip install -q torch torchaudio $TORCH && uv pip install -q qwen-tts gguf "ray[serve]==2.61.0" soundfile soxr python-multipart ;;
   esac && check $e || echo "FAILED $e"
 done

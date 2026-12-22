@@ -107,7 +107,11 @@ _HOLDING_PHRASE_INDIC = re.compile(
 _HOLDING_PHRASE_INTL = re.compile(
     r"สักครู่|(?:จะ|ขอ|ให้|เดี๋ยว)(?:ดิฉัน|ฉัน)?(?:จะ|ขอ)?(?:เช็ก|เช็ค|ตรวจสอบ|ค้นหา|หา|ดู|ดำเนินการ|จัดการ|ยกเลิก)"
     r"|\b(?:sekejap|sebentar|tunggu (?:sekejap|sebentar)|(?:biar )?saya (?:nak )?(?:semak|check|tengok|cari))\b"
-    r"|لحظة|ثواني|دقيقة|خلني (?:أ|ا)(?:تأكد|شوف|شيك)|(?:بشوف|بشيك|بتأكد) ل", re.IGNORECASE)
+    r"|لحظة|ثواني|دقيقة|خلني (?:أ|ا)(?:تأكد|شوف|شيك)|(?:بشوف|بشيك|بتأكد) ل"
+    # South Africa: isiZulu, isiXhosa, Sesotho, Setswana, Xitsonga, Afrikaans
+    r"|\b(?:ngicela ume kancane|ake ngi(?:hlole|bheke)|nceda ulinde|makhe ndi(?:jonge|khangele)|ema hanyane|ere ke (?:shebe|hlahlobe|qale|bone|sheba)"
+    r"|ema motsotswana|letla ke (?:lebelele|tlhole)|yima nyana|ndzi pfumelele ndzi languta|net 'n oomblik|laat ek (?:gou |net )?(?:kyk|nagaan|check))\b",
+    re.IGNORECASE)
 
 
 def _has_holding_phrase(text: str) -> bool:

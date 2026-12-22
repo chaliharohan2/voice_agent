@@ -185,6 +185,8 @@ class VoiceSession:
         self.voice_description: str | None = None
         self.tts_temperature = settings.tts_temperature
         self.muted = False
+        self._voice_warned: int | None = None             # the turn told that the loaded voice cannot speak its language
+        self._voice_said: tuple | None = None            # (turn, speaking model) last shown on the page
         self.country = markets.DEFAULT           # agent/markets.py; "in" behaves exactly as before the other countries came
         self.market = markets.get(self.country)
         self.language_mode = settings.language if settings.language in LANGUAGES or settings.language == "auto" else "auto"
@@ -321,8 +323,8 @@ class VoiceSession:
         if value not in markets.MARKETS or value == self.country:
             return
         self.country, self.market = value, markets.get(value)
-        self.language_mode = "auto"
         self.call_language = self.market["home"] or "en"
+        self.language_mode = self.call_language if len(self.market["languages"]) == 1 else "auto"
         self.stt_model, self.compare_model = self.market["stt"], None
 
     def _phrase(self, kind: str) -> Any:
@@ -347,6 +349,8 @@ class VoiceSession:
         if not value:
             return
         value = str(value).lower()
+        if len(self.market["languages"]) == 1:            # South Africa in English: nothing to choose between
+            value = next(iter(self.market["languages"]))
         if value == "auto" or value in self.market["languages"]:
             self.language_mode = value
             if value != "auto":
@@ -787,13 +791,24 @@ class VoiceSession:
             self.log.result(turn.id, key, {"error": str(exc)})
             await self._send({**event, "error": str(exc)})
 
+    def _stt_language(self, spec: dict[str, Any], pinned: str | None) -> str | None:
+        """The language sent with the audio, if any. South Africa: the call's language also while switching to English is
+        on (the models that take one were trained with English inside it: Phase 6, SunflowerASR). A model with a language_map
+        gets its own code for it, or nothing if the map has none (DSFSI multilingual takes no language)."""
+        lang = pinned or spec.get("auto_language") or (self.market["home"] if self.market.get("group") == "za" else None)
+        if lang and "language_map" in spec:
+            lang = spec["language_map"].get(lang)
+        return lang
+
     async def _stt(self, key: str, audio: np.ndarray, language: str | None) -> dict[str, Any]:
         spec = stt_models.MODELS[key]
         data = {"model": spec.get("api_model", key), "response_format": spec.get("answers", "verbose_json"), "temperature": "0"}
         if spec.get("prompt"):
             data["prompt"] = spec["prompt"]
-        if language or spec.get("auto_language"):
-            data["language"] = language or spec["auto_language"]
+        data.update(spec.get("form", {}))
+        hint = self._stt_language(spec, language)
+        if hint:
+            data["language"] = hint
         elif stt_models.MODELS[key].get("external") and any(m["role"] == "user" for m in self.messages):
             # The production server's call-language hint (C2; used only when its HIMA_KEEP_MARGIN is above 0).
             data["call_language"] = self.call_language
@@ -826,7 +841,10 @@ class VoiceSession:
         text = stt_models.clean(key, raw)
         if text != raw:
             body["raw_text"] = raw
-        return {"text": text, "language": body.get("language"),
+        heard = body.get("language")
+        if heard and "language_map" in spec:                # back from the model's own code (SunflowerASR: <|br|> is isiZulu)
+            heard = next((ours for ours, theirs in spec["language_map"].items() if theirs == heard), heard)
+        return {"text": text, "language": heard,
                 **({"language_reported": False} if not spec.get("reports_language", True) else {}),
                 "script_language": body.get("reply_language"), "latency_ms": body.get("latency_ms"),
                 **({"raw_text": body["raw_text"]} if body.get("raw_text") else {})}
@@ -1057,8 +1075,15 @@ class VoiceSession:
                     url, body = self._tts_request(text, lang)
                 except RuntimeError as exc:
                     seg.done = True
-                    await self._send({"type": "error", "message": str(exc)})
+                    if self._voice_warned != turn.id:          # once a reply, not once a sentence
+                        self._voice_warned = turn.id
+                        await self._send({"type": "error", "message": str(exc)})
                     continue
+                if self._voice_said != (turn.id, body.get("speaker")):
+                    self._voice_said = (turn.id, body.get("speaker"))
+                    await self._send({"type": "assistant.voice", "turn_id": turn.id, "model": body.get("model_label"), "speaker": body.get("speaker"),
+                                      "language": lang})
+                body = {k: v for k, v in body.items() if k not in ("model_label", "speaker")}
             seg.audio_start_ms = turn.audio_ms
             # OmniVoice returns no audio for about 3 in 10 very short sentences, at random (16 Dec 2026): ask again.
             tries = 1 if self.country == "in" else 5
@@ -1109,9 +1134,15 @@ class VoiceSession:
         spec = tts_models.MODELS.get(key or "")
         if spec is None or self.country not in spec["countries"]:
             raise RuntimeError(f"No voice model for {self.market['label']} is loaded. Load one in the Voice model panel.")
+        if spec.get("speaks") and language not in spec["speaks"]:
+            name = markets.ZA_LANGUAGES.get(language) or self.market["languages"].get(language, language)
+            raise RuntimeError(f"{spec['label']} does not speak {name}, so this reply is text only. Load a voice model that speaks it.")
         voices = spec["voices"]
         voice = next((v["name"] for v in voices if v["name"] == self.voice_choice), None) or next(v["name"] for v in voices if v.get("default"))
-        return tts_models.url(key), tts_models.request(key, text, voice, language, self.market["home"], self.tts_temperature, OUTPUT_RATE)
+        body = tts_models.request(key, text, voice, language, self.market["home"], self.tts_temperature, OUTPUT_RATE,
+                                  group=self.market.get("group"))
+        # which model speaks: shown with the reply (the single-language voices entry holds one model per language)
+        return tts_models.url(key), {**body, "model_label": spec["label"], "speaker": spec.get("speakers", {}).get(language, spec["label"])}
 
     async def _emit_audio(self, turn: Turn, pcm: bytes) -> float:
         """Send speech to the client and keep the playback clock. Returns its length in ms."""

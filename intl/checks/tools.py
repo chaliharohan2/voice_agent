@@ -12,6 +12,10 @@ ASK = {"in": ["Where is my headphones order?", "I want to return the air fryer, 
        "th": ["ออเดอร์หูฟังของฉันอยู่ที่ไหนแล้วคะ", "อยากคืน air fryer ค่ะ ของมาถึงแล้วเสียหาย", "มีหุ่นยนต์ดูดฝุ่นไหมคะ", "ช่วย cancel order smart watch ให้หน่อยค่ะ"],
        "my": ["Order headphone saya dah sampai mana?", "Saya nak pulangkan air fryer, sampai-sampai dah rosak.", "Ada jual robot vacuum tak?", "Tolong cancel order smart watch saya."],
        "gulf": ["وين وصل طلب السماعات؟", "أبي أرجع ال air fryer، وصلني خربان.", "عندكم robot vacuum؟", "كنسل طلب الساعة الذكية."]}
+from agent import markets as _m   # South Africa: the suggestions on its page, without the English translations
+for _k, _v in _m.MARKETS.items():
+    if _k.startswith("za-"):
+        ASK[_k] = [t.split("  (")[0].strip("“”") for t in _v["suggestions"][:4]]
 args = sys.argv[1:]; runs = int(args[args.index("--runs") + 1]) if "--runs" in args else 5; show = "--show" in args
 countries = [a for a in args if a in ASK] or list(ASK)
 VAD = S.SileroVAD()
