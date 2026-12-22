@@ -79,6 +79,39 @@ request is declined like this, and never with an English sentence unless the bra
 - If the caller speaks a language you do not know, say, in the bracketed language, which languages you can help in.
 """
 
+# REPLY_LANG_MODE=inline in South Africa (22 Dec 2026): no separate language call. The rules of the decision prompt move into
+# the main prompt, and Qwen opens each reply with the code of its language, which the agent reads and removes (session.py).
+# The African languages and English share Latin letters, so the language cannot be read from the script as in India.
+_LANGUAGE_RULES_TAGGED = """\
+- You understand and speak {names}, for callers in {where}.
+- The caller's words reach you through speech recognition, so they can contain misheard words or \
+odd spellings. Work out what they most likely meant; if you really cannot tell, ask them to repeat.
+- Each caller message starts with the language the call has been in so far, in brackets, for example \
+"[so far: {home}]", or "[so far: none yet]" on the caller's first message, and a reminder to begin your reply with its \
+language code. Never repeat either.
+- Reply in the language of the caller's latest message, decided like this:
+  1. The caller asks for a language, or whether you speak it ({ask}): reply in that language.
+  2. A sentence or question of their own in the other language switches the language, in either direction. In a \
+{home} call, "my parcel is damaged" or "how do I return it" is English, so the reply is in English.
+  3. Only a filler, a greeting, yes or no, thanks, a name, a number, a date, or a word or two that people also use \
+when they speak {home} (okay, hello, yes, no, thank you, order, cancel, refund): keep the language so far, however it \
+is spelled. On the caller's first message the call has no language yet: use the language of their words, even for a \
+single word: {single}, "okay" is English.
+  4. A sentence that mixes English and {home}: reply in {home} when its grammar or verbs hold the sentence together, \
+even if most words are English. {mixed}
+- {home} and English are both written in Latin letters, so judge only by the words and the grammar. English words \
+with a {home} prefix or ending (such as i-order, ama-headphones) are part of a {home} sentence.
+- Start every reply with the code of its language in square brackets: [{code}] for {home}, [en] for English, then \
+the reply, for example "[{code}] ...". Write the code again at the start of your reply after a tool result. It is \
+never read out, and it is the only bracket you ever write.
+- Keep one language for the whole reply, including after a tool result.
+{style}
+- This holds for every kind of reply: answers, questions, apologies, refusals and goodbyes. An off-topic \
+request is declined like this, and never with an English sentence unless the reply is in English:
+  [{code}] {refusal}
+- If the caller speaks a language you do not know, say, in the language so far, which languages you can help in.
+"""
+
 PROMPTS = {
     "th": {
         "languages": _LANGUAGE_RULES.format(
@@ -293,6 +326,10 @@ for _code, _name in ZA_LANGUAGES.items():
         "stop": "a question mark after every question",
         "holding": f'"{z["holding"][1]}"', "translate": z["translate"], "yes": z["yes"],
     }
+    PROMPTS[_key]["languages_tagged"] = _LANGUAGE_RULES_TAGGED.format(
+        names=f"{_name} and English", where="South Africa", home=_name, code=_code, refusal=z["refusal"],
+        ask=f'"English please", {z["ask"]}', single=z["single"], mixed=z["mixed"],
+        style=PROMPTS[_key]["languages"][PROMPTS[_key]["languages"].index("- Write "):PROMPTS[_key]["languages"].index("- This holds")].rstrip())
     DECISION[_key] = _DECIDE.format(
         where="South Africa", home=_name, code=_code, sounds=z["sounds"], ask=f'"English please", {z["ask"]}', single=z["single"], mixed=z["mixed"],
         script=f"{_name} and English are both written in Latin letters, so judge only by the words and the grammar. English words with a "

@@ -50,6 +50,24 @@ logger = logging.getLogger("voice_agent.session")
 
 OUTPUT_RATE = 24_000          # PCM sent to the client
 MAX_TOOL_ROUNDS = 6           # tool calls allowed in a row before we force a spoken answer
+# South Africa, REPLY_LANG_MODE=inline: each reply opens with its language code, "[zu] ..." (agent/markets.py).
+_TAG = re.compile(r"\[\s*([A-Za-z]{2})\s*\]\s*")
+_ENGLISH = set("""the an you your yours we our us me my it its is are was be been will can could would should shall
+may to of for in on at with and or but not no this that these those there here have has had do does did please thank
+thanks sorry let check help what when where how which who why from by about today tomorrow just also any all""".split())
+
+
+def _english_or_not(text: str, home: str) -> str | None:
+    """A reply that came without its language code: "en" if most of its words are common English words, the home
+    language if almost none are, None if too short to tell. South African languages and English share Latin letters."""
+    words = re.findall(r"[a-z']+", text.lower())
+    if len(words) < 3:
+        return None
+    share = sum(w in _ENGLISH for w in words) / len(words)
+    return "en" if share >= 0.3 else home if share < 0.1 else None
+
+
+_TAG_START = re.compile(r"\[?\s*[A-Za-z]{0,2}\s*")     # what the start of a code looks like before it is complete
 MAX_CONTINUATIONS = 1         # times per turn we push the model on after a bare "Let me check..."
 PLAYBACK_TAIL_S = 0.5         # in half-duplex mode, keep the mic closed this long after playback
 
@@ -154,6 +172,7 @@ class Turn:
     speaker: asyncio.Task | None = None
     finished: bool = False
     reply_language: str | None = None       # inline mode: language read from the script of the reply so far
+    reply_language_by: str | None = None    # South Africa inline: "code" (Qwen's code) or "words" (no code; English words)
 
 
 class VoiceSession:
@@ -687,7 +706,11 @@ class VoiceSession:
             turn.note, self.interruption_note = self.interruption_note, None
             lang = self._language_name()
             first = not any(m["role"] == "user" for m in self.messages)
-            prefix = reply_language.inline_prefix(self.call_language, first) if self._inline else f"[{lang}] (Reply only in {lang}.)"
+            if self._tagged:
+                codes = " or ".join(f"[{c}]" for c in self.market["languages"])
+                prefix = f"[so far: {'none yet' if first else lang}] (Begin your reply with {codes}.)"
+            else:
+                prefix = reply_language.inline_prefix(self.call_language, first) if self._inline else f"[{lang}] (Reply only in {lang}.)"
             turn.user_message = {"role": "user", "content": f"{prefix} {note}{text}"}
             self.messages.append(turn.user_message)
             turn.speech = asyncio.Queue()
@@ -905,6 +928,8 @@ class VoiceSession:
                     logger.warning("turn %d hit the tool-round limit", turn.id)
                 continue
             content = message.get("content") or ""
+            if self._tagged:
+                content = _TAG.sub("", content.lstrip(), count=1)
             if (turn.continuations < MAX_CONTINUATIONS and turn.tool_rounds < MAX_TOOL_ROUNDS
                     and is_holding_reply(content)):
                 # "Let me check that." and no tool call: make it call one now.
@@ -936,6 +961,8 @@ class VoiceSession:
         spoken_upto = 0
         calls: dict[int, dict[str, Any]] = {}
         filler_checked = False
+        head = "" if self._tagged else None        # tagged mode: the start of the reply, until its language code is read
+        text_from = 0                              # where the reply's text starts in message["content"] (after a code)
         finish_reason = None
         request_at = time.monotonic()
         if turn.text and not turn.text.endswith(" "):
@@ -960,7 +987,15 @@ class VoiceSession:
                     turn.llm_first_token_at = time.monotonic()
                     logger.info("turn %d: first LLM token after %.0f ms", turn.id, (turn.llm_first_token_at - request_at) * 1000)
                 piece = delta.get("content")
-                if piece and not message["content"]:
+                if piece and head is not None:
+                    tag, rest = self._read_tag(turn, head + piece)
+                    if tag == "":                           # may still be a code: wait for the next piece
+                        head, piece = head + piece, None
+                    else:
+                        head, piece = None, rest
+                        message["content"] += tag or ""     # kept in the history, so the model keeps writing it
+                        text_from = len(message["content"])
+                if piece and len(message["content"]) == text_from:
                     piece = piece.lstrip()
                 if piece:
                     if turn.first_text_at is None:
@@ -980,6 +1015,15 @@ class VoiceSession:
                         filler_checked = True
                         await self._maybe_holding_phrase(turn, slot["name"])
 
+        if head and head.strip():                      # the reply was too short to tell: it is text, not a code
+            head = head.strip()
+            if turn.first_text_at is None:
+                turn.first_text_at = time.monotonic()
+            message["content"] += head
+            turn.text += head
+            await self._send({"type": "assistant.text.delta", "turn_id": turn.id, "delta": head})
+            for sentence in splitter.feed(head.strip()):
+                spoken_upto = await self._queue_sentence(turn, message, sentence, spoken_upto)
         for sentence in splitter.flush():
             spoken_upto = await self._queue_sentence(turn, message, sentence, spoken_upto)
         message["content"] = message["content"].rstrip()
@@ -1069,8 +1113,14 @@ class VoiceSession:
                 url, body = self.settings.tts_url, {"input": text, "voice": voice, "sample_rate": OUTPUT_RATE,
                                                     "temperature": self.tts_temperature}
             else:
-                lang = self._script_language(seg.text) or self.call_language
-                text = self._speakable(seg.text, lang)
+                ahead = self.play_end_at - time.monotonic()        # seconds of this reply the caller has still to hear
+                if self.settings.tts_lead_s > 0 and ahead > self.settings.tts_lead_s:
+                    await asyncio.sleep(ahead - self.settings.tts_lead_s)
+                lang = self._script_language(seg.text) or (self._segment_language(turn, seg, seg.text) if self._tagged else self.call_language)
+                text = self._speakable(_TAG.sub("", seg.text).strip() if self._tagged else seg.text, lang)
+                if not text:
+                    seg.done = True
+                    continue
                 try:
                     url, body = self._tts_request(text, lang)
                 except RuntimeError as exc:
@@ -1084,6 +1134,8 @@ class VoiceSession:
                     await self._send({"type": "assistant.voice", "turn_id": turn.id, "model": body.get("model_label"), "speaker": body.get("speaker"),
                                       "language": lang})
                 body = {k: v for k, v in body.items() if k not in ("model_label", "speaker")}
+                if tts_models.current() == "sema":     # its queue serves the sentence needed soonest first (intl/serving/engines.py)
+                    body["priority"] = round(max(0.0, self.play_end_at - time.monotonic()), 2)
             seg.audio_start_ms = turn.audio_ms
             # OmniVoice returns no audio for about 3 in 10 very short sentences, at random (16 Dec 2026): ask again.
             tries = 1 if self.country == "in" else 5
@@ -1165,11 +1217,36 @@ class VoiceSession:
 
     @property
     def _inline(self) -> bool:
-        """REPLY_LANG_MODE=inline in auto mode: no separate language call (Step 4b, A1)."""
-        return self.settings.reply_lang_mode == "inline" and self.language_mode == "auto" and self.country == "in"
+        """REPLY_LANG_MODE=inline in auto mode: no separate language call (Step 4b, A1). India reads the language from the
+        script of the reply; South Africa from the code Qwen opens each reply with (_tagged)."""
+        return (self.settings.reply_lang_mode == "inline" and self.language_mode == "auto"
+                and (self.country == "in" or "languages_tagged" in markets.PROMPTS.get(self.country, {})))
+
+    @property
+    def _tagged(self) -> bool:
+        return self._inline and self.country != "in"
+
+    def _read_tag(self, turn: Turn, head: str) -> tuple[str | None, str]:
+        """The start of a reply in tagged mode: (the tag as written, the text after it), or (None, head) when the reply
+        does not start with a tag; ("", "") while it may still be one. Sets the turn's reply language from the tag."""
+        lead = head.lstrip()
+        m = _TAG.match(lead)
+        if m:
+            code = m.group(1).lower()
+            if code in self.market["languages"]:
+                turn.reply_language, turn.reply_language_by = code, "code"
+            return f"[{m.group(1).lower()}] ", lead[m.end():]
+        if _TAG_START.fullmatch(lead) and len(lead) < 8:
+            return "", ""
+        return None, head
 
     def _reply_in_note(self) -> str:
         """Added to tool results so the reply keeps (or finds) the right language."""
+        if self._tagged:
+            if self.turn is None or self.turn.reply_language is None:
+                return "\nReply to the caller in the language of their latest message, as the language rules say, starting with its code in square brackets."
+            code = self.turn.reply_language
+            return f"\nReply to the caller in {self.market['languages'][code]} only, starting with [{code}]."
         if self._inline:
             if self.turn is None or self.turn.reply_language is None:
                 return reply_language.INLINE_TOOL_NOTE
@@ -1181,6 +1258,15 @@ class VoiceSession:
         (Latin-only text before it counts as English); a holding phrase only uses its own script."""
         if not self._inline:
             return voice_for(text, self.call_language) or self.call_language
+        if self._tagged:
+            if seg.holding:
+                return self.call_language
+            if turn.reply_language is None:               # Qwen wrote no code: English if the words are English
+                guess = _english_or_not(seg.text, self.market["home"])
+                if guess:
+                    turn.reply_language, turn.reply_language_by = guess, "words"
+                    logger.info("turn %d: reply without a language code; read as %s from its words", turn.id, guess)
+            return turn.reply_language or self.call_language
         lang = reply_language.language_of_reply(seg.text)
         if seg.holding:
             return lang or self.call_language
@@ -1208,10 +1294,16 @@ class VoiceSession:
         self._short_answer_window(turn.text.strip().endswith(("?", "？", "؟")))
         if self._inline and turn.kind != "greeting" and turn.user_message is not None:
             turn.language_before = self.call_language
-            lang = reply_language.language_of_reply(" ".join(seg.text for seg in turn.segments if not seg.holding))
-            if lang:
-                turn.reply_language = self.call_language = lang
-            await self._send_reply_language(turn, "inline (read from the reply)")
+            if self._tagged:
+                if turn.reply_language:
+                    self.call_language = turn.reply_language
+                by = {"code": "inline (the reply's language code)", "words": "inline (no code; read from its words)"}
+                await self._send_reply_language(turn, by.get(turn.reply_language_by, "inline (no code: unchanged)"))
+            else:
+                lang = reply_language.language_of_reply(" ".join(seg.text for seg in turn.segments if not seg.holding))
+                if lang:
+                    turn.reply_language = self.call_language = lang
+                await self._send_reply_language(turn, "inline (read from the reply)")
         metrics = {
             "stt_ms": round(turn.stt_ms) if turn.stt_ms is not None else None,
             "language_decision_ms": round(turn.decision_ms) if turn.decision_ms is not None else None,
@@ -1220,6 +1312,8 @@ class VoiceSession:
             "first_audio_ms": round((turn.first_audio_at - turn.started_at) * 1000) if turn.first_audio_at else None,
             "generation_ms": round((now - turn.started_at) * 1000),
         }
+        if self._tagged:
+            turn.text = _TAG.sub("", turn.text)
         await self._send({"type": "assistant.done", "turn_id": turn.id, "text": turn.text.strip(),
                           "audio_ms": round(turn.audio_ms), "tools": turn.tool_calls, "metrics": metrics})
         if turn.kind != "greeting":

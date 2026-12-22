@@ -28,6 +28,9 @@ export STT_MAX_SEQS=64 STT_KV=${STT_KV:-8G} MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTE
 export LLM_URL LLM_MODEL LLM_API_KEY="${LLM_API_KEY:-}" LLM_KEY_ENV_FILE=/dev/null
 export AGENT_HTTP_PORT=${AGENT_HTTP_PORT:-8180} AGENT_HTTPS_PORT=${AGENT_HTTPS_PORT:-8553}   # the agent (8080/8443 are taken on the RTX)
 AGENT_WS=ws://127.0.0.1:$AGENT_HTTP_PORT/ws/voice
+# 22 Dec changes (after the first full run): the reply language comes from a code at the start of Qwen's reply instead of a
+# separate Qwen call each turn, and the voice is asked for each sentence only when playback needs it (2 s ahead).
+export REPLY_LANG_MODE=${REPLY_LANG_MODE:-inline} TTS_LEAD_S=${TTS_LEAD_S:-2.0}
 export SESSIONS_DIR=$STORE/sessions                              # the agent saves every turn's audio: several GB in an hour
 export AGENT_HOST=127.0.0.1                                        # the test talks to the agent inside this machine only
 export STORE_DB=$STORE/store.db                          # a throwaway shop: test calls make orders and returns
@@ -110,6 +113,6 @@ sys.exit(0 if ok else 1)
 EOF
 
 say "6. one call alone, then $STEPS calls at once ($MINUTES min each)"
-$PY harness/za_load.py --agent "$AGENT_WS" --n 1 --ramp 5 --minutes 3 --calls rtx/za/calls --out "$OUT/load" --config "alone, $COPIES Sema copies"
-$PY harness/za_load.py --agent "$AGENT_WS" --n $STEPS --minutes "$MINUTES" --calls rtx/za/calls --out "$OUT/load" --config "$COPIES Sema copies"
+$PY harness/za_load.py --agent "$AGENT_WS" --n 1 --ramp 5 --minutes 3 --calls rtx/za/calls --out "$OUT/load" --config "alone, $COPIES Sema copies, reply language $REPLY_LANG_MODE, voice lead ${TTS_LEAD_S}s"
+$PY harness/za_load.py --agent "$AGENT_WS" --n $STEPS --minutes "$MINUTES" --calls rtx/za/calls --out "$OUT/load" --config "$COPIES Sema copies, reply language $REPLY_LANG_MODE, voice lead ${TTS_LEAD_S}s"
 say "7. done"

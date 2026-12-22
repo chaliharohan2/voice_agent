@@ -209,6 +209,7 @@ async def one_call(rows, slot, n_call, lang, measure_from, stop_at, rnd):
                     await call.wait_for("state", 90, state="listening")
                 _, tr = call.find("user.transcript")
                 _, busy = call.find("user.stt_unavailable")
+                _, rl = call.find("user.reply_language")
                 met = (done or {}).get("metrics") or {}
                 fa = met.get("first_audio_ms")
                 rows.append({"slot": slot, "call": n_call, "lang": lang, "step": step, "audio_s": round(len(pcm) / 16000, 2),
@@ -222,6 +223,7 @@ async def one_call(rows, slot, n_call, lang, measure_from, stop_at, rnd):
                              "reply_audio_s": round((done or {}).get("audio_ms", 0) / 1000, 2), "stall_ms": round(call.stall * 1000),
                              "tools": [t if isinstance(t, str) else t.get("name") for t in ((done or {}).get("tools") or [])],
                              "heard": (tr or {}).get("text"), "reply": ((done or {}).get("text") or "")[:160],
+                             "reply_language": (rl or {}).get("language"), "reply_language_by": (rl or {}).get("by"),
                              "stt_unavailable": (busy or {}).get("reason"), "missed": missed, "timeout": done is None and not missed,
                              "errors": [e.get("message") for _, e in call.events if e.get("type") == "error"]})
                 if done is None and not missed:

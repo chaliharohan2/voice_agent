@@ -45,6 +45,7 @@ class SpeechRequest(BaseModel):
     language: str | None = None
     temperature: float | None = None
     sample_rate: int = 24000
+    priority: float = 0.0     # seconds of audio the caller still has to hear: the smaller, the sooner (engines that queue by it)
 
 
 @serve.deployment(name="model", max_ongoing_requests=16)
@@ -87,7 +88,8 @@ class Server:
         if not text:
             raise HTTPException(400, "input is empty")
         resample = soxr.ResampleStream(24000, req.sample_rate, 1, dtype="float32") if req.sample_rate != 24000 else None
-        stream = self.engine.speech(text, req.voice, req.language, req.temperature)
+        extra = {"priority": req.priority} if getattr(self.engine, "prioritised", False) else {}
+        stream = self.engine.speech(text, req.voice, req.language, req.temperature, **extra)
         try:
             first = await anext(stream)           # errors before any sound become a real error answer
         except StopAsyncIteration:

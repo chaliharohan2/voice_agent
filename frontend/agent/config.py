@@ -66,6 +66,10 @@ class Settings:
     stt_retry_delay_ms: int = field(default_factory=lambda: int(_env("STT_RETRY_DELAY_MS", "300")))
     serve_timeout_s: float = field(default_factory=lambda: float(_env("SERVE_TIMEOUT_S", "3.5")))   # above the server's 2.5 s
     reply_lang_mode: str = field(default_factory=lambda: _env("REPLY_LANG_MODE", "separate").strip().lower())
+    # Countries other than India: ask the voice model for the next sentence only when the caller has at most this many
+    # seconds of the reply still to hear, so calls do not fill the voice model's queue with sentences not yet needed
+    # (22 Dec 2026, RTX load test). 0: as soon as the sentence is written.
+    tts_lead_s: float = field(default_factory=lambda: float(_env("TTS_LEAD_S", "2.0")))
 
     # Language model: Qwen3.8-27B on a remote vLLM server (OpenAI-compatible).
     llm_url: str = field(default_factory=lambda: _env("LLM_URL", ""))

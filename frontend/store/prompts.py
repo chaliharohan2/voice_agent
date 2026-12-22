@@ -173,14 +173,15 @@ never round, add up or change one. Write prices with the dollar sign in front, i
 """
 
 
-def _for_market(market: str) -> str:
-    """The same prompt with the language rules and examples of another country (agent/markets.py)."""
+def _for_market(market: str, tagged: bool = False) -> str:
+    """The same prompt with the language rules and examples of another country (agent/markets.py). tagged: South Africa
+    with REPLY_LANG_MODE=inline, where each reply opens with its language code."""
     from agent.markets import PROMPTS
     p = PROMPTS[market]
     rules = INSTRUCTIONS[INSTRUCTIONS.index("- This is a multilingual call."):INSTRUCTIONS.index("\nSpeaking style")]
     text = INSTRUCTIONS
     for old, new in [
-        (rules, p["languages"]),
+        (rules, p["languages_tagged"] if tagged else p["languages"]),
         (INSTRUCTIONS[INSTRUCTIONS.index("- Write every number, price"):INSTRUCTIONS.index("- Do not read out tracking")], NUMBERS_AS_DIGITS),
         ("(in Hindi and Bengali, a danda ।)", f"({p['stop']})"),
         ('"एक मिनट, मैं देखती हूँ।" or "ஒரு நிமிடம், நான் பார்க்கிறேன்."', p["holding"]),
@@ -189,6 +190,13 @@ def _for_market(market: str) -> str:
     ]:
         assert text.count(old) == 1, f"prompt changed; update the {market} version of {old[:40]!r}"
         text = text.replace(old, new)
+    if tagged:
+        for old, new in [("No lists, markdown, emojis, brackets or symbols.", "No lists, markdown, emojis or symbols, and no brackets "
+                          "apart from the language code at the start."),
+                         ("Politely decline anything else, in the bracketed language.", "Politely decline anything else, in the "
+                          "language of your reply.")]:
+            assert text.count(old) == 1, f"prompt changed; update the tagged version of {old[:40]!r}"
+            text = text.replace(old, new)
     return text
 
 
@@ -197,6 +205,7 @@ def build_instructions(customer_name: str, now: datetime | None = None, reply_la
     today = f"{now.strftime('%A, %B')} {now.day}, {now.year}"
     time = f"{now.hour % 12 or 12}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
     if market != "in":
-        return _for_market(market).format(agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, time=time)
+        tagged = reply_lang_mode == "inline" and "languages_tagged" in __import__("agent.markets", fromlist=["PROMPTS"]).PROMPTS[market]
+        return _for_market(market, tagged).format(agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, time=time)
     text = INSTRUCTIONS.format(agent=AGENT_NAME, store=STORE_NAME, customer=customer_name, today=today, time=time)
     return _inline(text) if reply_lang_mode == "inline" else text

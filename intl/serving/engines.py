@@ -4,6 +4,7 @@ Speech to text:  transcribe(x: float32 mono 16 kHz, language) -> {"text", "langu
 Text to speech:  speech(text, voice, language, temperature) -> async generator of float32 mono chunks at 24 kHz
 """
 import asyncio
+import heapq
 import json
 import re
 import sys
@@ -294,20 +295,57 @@ class SingleVoices:
             yield await asyncio.to_thread(run)
 
 
+class SoonestFirst:
+    """One job at a time; of those waiting, the one whose audio is needed soonest goes first (arrival + the seconds of audio
+    the caller still has to hear, which the agent sends as `priority`). A reply's first sentence has nothing ahead of it
+    and goes before other calls' later sentences (22 Dec 2026: at 20 calls on the RTX it waited behind them)."""
+
+    def __init__(self):
+        self.busy = False
+        self.waiting = []          # heap of (deadline, arrival number, future)
+        self.arrivals = 0
+
+    async def run(self, slack_s, job):
+        loop = asyncio.get_running_loop()
+        if self.busy or self.waiting:
+            ready = loop.create_future()
+            self.arrivals += 1
+            heapq.heappush(self.waiting, (loop.time() + max(0.0, slack_s), self.arrivals, ready))
+            try:
+                await ready
+            except asyncio.CancelledError:
+                if ready.done() and not ready.cancelled():
+                    self._next()       # it was our turn: pass it on
+                raise
+        self.busy = True
+        try:
+            return await job()
+        finally:
+            self._next()
+
+    def _next(self):
+        while self.waiting:
+            _, _, ready = heapq.heappop(self.waiting)
+            if not ready.done():
+                ready.set_result(None)
+                return                  # busy stays True: handed over
+        self.busy = False
+
+
 class Sema:
     """travis-moore/sema-tts-afro (F5-TTS v1 Base, fine-tuned for African languages): sema_infer.Sema, a short reference of the
-    synthetic voice (intl/voices/za_short) and 16 steps. One sentence at a time per copy; SERVE_REPLICAS copies serve calls
-    in parallel. The language comes from the text alone; the reference picks the accent."""
+    synthetic voice (intl/voices/za_short) and 16 steps. One sentence at a time per copy, the most urgent first (SoonestFirst);
+    SERVE_REPLICAS copies serve calls in parallel. The language comes from the text alone; the reference picks the accent."""
     gpu = True
+    prioritised = True
 
     def __init__(self):
         from sema_infer import Sema as Engine
         self.sema = Engine()
-        self.lock = asyncio.Lock()
+        self.queue = SoonestFirst()
 
-    async def speech(self, text, voice, language, temperature):
-        async with self.lock:
-            yield await asyncio.to_thread(self.sema, language, text)
+    async def speech(self, text, voice, language, temperature, priority=0.0):
+        yield await self.queue.run(priority, lambda: asyncio.to_thread(self.sema, language, text))
 
 
 # key: (class, vLLM language model to start next to it: (repo, subfolder) or None)
