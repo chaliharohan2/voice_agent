@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-SESSIONS = Path(__file__).resolve().parent.parent / "sessions"
+SESSIONS = Path(os.environ.get("SESSIONS_DIR") or Path(__file__).resolve().parent.parent / "sessions")   # SESSIONS_DIR: load tests
 _ID = re.compile(r"^\d{8}_\d{6}_[0-9a-f]{4}$")
 
 

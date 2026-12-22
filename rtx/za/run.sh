@@ -12,21 +12,24 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 [ -f rtx/za/settings.env ] || { echo "rtx/za/settings.env is missing: copy rtx/za/settings.example.env and fill it in"; exit 1; }
 set -a; . rtx/za/settings.env; set +a
+. rtx/za/paths.sh
+[ -x rtx/za/envs/agent/bin/python ] && [ -x intl/envs/f5/bin/python ] || { echo "run rtx/za/setup.sh first"; exit 1; }
 STAMP=$(date +%Y%m%d_%H%M)
 OUT=$ROOT/rtx/za/results/$STAMP
-mkdir -p "$OUT" rtx/za/run
+mkdir -p "$OUT"
 exec > >(tee -a "$OUT/run.log") 2>&1
 say() { echo "$(date +%T) $*"; }
 
 PY=${AGENT_PY:-$ROOT/rtx/za/envs/agent/bin/python}
 export VLLM_VENV=${VLLM_VENV:-$ROOT/rtx/za/envs/vllm}
-export SURVEY_MODELS=${SURVEY_MODELS:-${HF_HOME:-$HOME/.cache/huggingface}/hub}      # SunflowerASR from the Hugging Face cache
+export SURVEY_MODELS=${SURVEY_MODELS:-$HF_HOME/hub}      # SunflowerASR from the Hugging Face cache
 export STT_MAX_SEQS=64 STT_KV=4G MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTEVAL_JOB=1
 export LLM_URL LLM_MODEL LLM_API_KEY="${LLM_API_KEY:-}" LLM_KEY_ENV_FILE=/dev/null
 export AGENT_HTTP_PORT=${AGENT_HTTP_PORT:-8180} AGENT_HTTPS_PORT=${AGENT_HTTPS_PORT:-8553}   # the agent (8080/8443 are taken on the RTX)
 AGENT_WS=ws://127.0.0.1:$AGENT_HTTP_PORT/ws/voice
+export SESSIONS_DIR=$STORE/sessions                              # the agent saves every turn's audio: several GB in an hour
 export AGENT_HOST=127.0.0.1                                        # the test talks to the agent inside this machine only
-export STORE_DB=$ROOT/rtx/za/run/store.db                          # a throwaway shop: test calls make orders and returns
+export STORE_DB=$STORE/store.db                          # a throwaway shop: test calls make orders and returns
 STEPS=${LOAD_STEPS:-10 20 30 40 50 60 80}
 MINUTES=${LOAD_MINUTES:-4}
 AGENT_PID=
@@ -86,7 +89,7 @@ say "Sema with $COPIES copies"
 wait_ready tts_models sema || { say "Sema did not start: see frontend/logs/sema.log"; exit 1; }
 
 say "   the agent"
-rm -f rtx/za/run/store.db*
+rm -f "$STORE"/store.db*
 (cd frontend && exec $PY -m agent > "$OUT/agent.log" 2>&1) &
 AGENT_PID=$!
 for _ in $(seq 60); do curl -s -m 3 http://127.0.0.1:$AGENT_HTTP_PORT/api/health?country=za-zu | grep -q '"model_server":"ready"' && break; sleep 2; done

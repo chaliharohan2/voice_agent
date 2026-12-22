@@ -8,7 +8,8 @@ agent. The test talks to the agent like phones: recorded caller lines in real ti
 ## What it needs
 
 - The Qwen vLLM server running on this machine, with no other traffic during the test (it is only used, never changed).
-- About 30 GB of free GPU memory next to Qwen, 25 GB of disk, internet access for the downloads.
+- About 30 GB of free GPU memory next to Qwen; about 30 GB of disk in `STORE` (default `/mnt/nz-volume/za_load`, set in
+  `settings.env`), where everything goes: models, Python environments, caches, saved test calls. Internet access for the downloads.
 - Ports 8072, 8068, 8180 and 8553 not in use by another program (the script checks). Nothing needs to be opened in a firewall:
   all traffic stays inside the machine (127.0.0.1).
 - A Hugging Face token whose account has accepted the terms of
@@ -20,10 +21,10 @@ agent. The test talks to the agent like phones: recorded caller lines in real ti
 From the repository folder:
 
 ```bash
+cp rtx/za/settings.example.env rtx/za/settings.env
+nano rtx/za/settings.env                 # STORE, Qwen's address and model name (filled in for the RTX), key if any
 export HF_TOKEN=...                      # not saved anywhere by the scripts
 rtx/za/setup.sh                          # once: Python environments and models, 20-40 minutes
-cp rtx/za/settings.example.env rtx/za/settings.env
-nano rtx/za/settings.env                 # Qwen's address and model name (and key, if it has one)
 rtx/za/run.sh                            # the test: about 1 to 1.5 hours
 ```
 
