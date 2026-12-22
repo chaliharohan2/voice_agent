@@ -23,6 +23,7 @@ export VLLM_VENV=${VLLM_VENV:-$ROOT/rtx/za/envs/vllm}
 export SURVEY_MODELS=${SURVEY_MODELS:-${HF_HOME:-$HOME/.cache/huggingface}/hub}      # SunflowerASR from the Hugging Face cache
 export STT_MAX_SEQS=64 STT_KV=4G MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTEVAL_JOB=1
 export LLM_URL LLM_MODEL LLM_API_KEY="${LLM_API_KEY:-}" LLM_KEY_ENV_FILE=/dev/null
+export AGENT_HOST=127.0.0.1                                        # the test talks to the agent inside this machine only
 export STORE_DB=$ROOT/rtx/za/run/store.db                          # a throwaway shop: test calls make orders and returns
 STEPS=${LOAD_STEPS:-10 20 30 40 50 60 80}
 MINUTES=${LOAD_MINUTES:-4}
