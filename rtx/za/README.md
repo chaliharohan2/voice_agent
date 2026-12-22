@@ -9,7 +9,7 @@ agent. The test talks to the agent like phones: recorded caller lines in real ti
 
 - The Qwen vLLM server running on this machine, with no other traffic during the test (it is only used, never changed).
 - About 30 GB of free GPU memory next to Qwen, 25 GB of disk, internet access for the downloads.
-- Ports 8072, 8068, 8080 and 8443 not in use by another program (the script checks). Nothing needs to be opened in a firewall:
+- Ports 8072, 8068, 8180 and 8553 not in use by another program (the script checks). Nothing needs to be opened in a firewall:
   all traffic stays inside the machine (127.0.0.1).
 - A Hugging Face token whose account has accepted the terms of
   [Sunbird/SunflowerASR-51-african-languages](https://huggingface.co/Sunbird/SunflowerASR-51-african-languages)

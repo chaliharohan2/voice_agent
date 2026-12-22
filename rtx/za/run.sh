@@ -23,6 +23,8 @@ export VLLM_VENV=${VLLM_VENV:-$ROOT/rtx/za/envs/vllm}
 export SURVEY_MODELS=${SURVEY_MODELS:-${HF_HOME:-$HOME/.cache/huggingface}/hub}      # SunflowerASR from the Hugging Face cache
 export STT_MAX_SEQS=64 STT_KV=4G MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTEVAL_JOB=1
 export LLM_URL LLM_MODEL LLM_API_KEY="${LLM_API_KEY:-}" LLM_KEY_ENV_FILE=/dev/null
+export AGENT_HTTP_PORT=${AGENT_HTTP_PORT:-8180} AGENT_HTTPS_PORT=${AGENT_HTTPS_PORT:-8553}   # the agent (8080/8443 are taken on the RTX)
+AGENT_WS=ws://127.0.0.1:$AGENT_HTTP_PORT/ws/voice
 export AGENT_HOST=127.0.0.1                                        # the test talks to the agent inside this machine only
 export STORE_DB=$ROOT/rtx/za/run/store.db                          # a throwaway shop: test calls make orders and returns
 STEPS=${LOAD_STEPS:-10 20 30 40 50 60 80}
@@ -64,7 +66,7 @@ r = httpx.post(os.environ["LLM_URL"].rstrip("/") + "/chat/completions", headers=
 r.raise_for_status()
 print("Qwen answers:", r.json()["choices"][0]["message"]["content"].strip()[:20], f"({time.time() - t:.2f} s)")
 EOF
-for p in 8072 8068 8080 8443; do
+for p in 8072 8068 $AGENT_HTTP_PORT $AGENT_HTTPS_PORT; do
   if ss -ltn "( sport = :$p )" | grep -q LISTEN; then echo "port $p is in use: stop what uses it, or tell Claude"; exit 1; fi
 done
 
@@ -87,11 +89,11 @@ say "   the agent"
 rm -f rtx/za/run/store.db*
 (cd frontend && exec $PY -m agent > "$OUT/agent.log" 2>&1) &
 AGENT_PID=$!
-for _ in $(seq 60); do curl -s -m 3 http://127.0.0.1:8080/api/health?country=za-zu | grep -q '"model_server":"ready"' && break; sleep 2; done
-curl -s -m 3 http://127.0.0.1:8080/api/health?country=za-zu | grep -q '"model_server":"ready"' || { say "the agent is not ready:"; curl -s -m 3 http://127.0.0.1:8080/api/health?country=za-zu; exit 1; }
+for _ in $(seq 60); do curl -s -m 3 http://127.0.0.1:$AGENT_HTTP_PORT/api/health?country=za-zu | grep -q '"model_server":"ready"' && break; sleep 2; done
+curl -s -m 3 http://127.0.0.1:$AGENT_HTTP_PORT/api/health?country=za-zu | grep -q '"model_server":"ready"' || { say "the agent is not ready:"; curl -s -m 3 http://127.0.0.1:$AGENT_HTTP_PORT/api/health?country=za-zu; exit 1; }
 
 say "5. smoke test: 3 calls"
-$PY harness/za_load.py --n 3 --ramp 3 --minutes 1.5 --calls rtx/za/calls --out "$OUT/smoke" --config "smoke, $COPIES Sema copies"
+$PY harness/za_load.py --agent "$AGENT_WS" --n 3 --ramp 3 --minutes 1.5 --calls rtx/za/calls --out "$OUT/smoke" --config "smoke, $COPIES Sema copies"
 $PY - "$OUT/smoke/summary.jsonl" <<'EOF' || { echo "The smoke test failed: stopping. Send the results file."; exit 1; }
 import json, sys
 s = json.loads(open(sys.argv[1]).read().splitlines()[-1])
@@ -101,6 +103,6 @@ sys.exit(0 if ok else 1)
 EOF
 
 say "6. one call alone, then $STEPS calls at once ($MINUTES min each)"
-$PY harness/za_load.py --n 1 --ramp 5 --minutes 3 --calls rtx/za/calls --out "$OUT/load" --config "alone, $COPIES Sema copies"
-$PY harness/za_load.py --n $STEPS --minutes "$MINUTES" --calls rtx/za/calls --out "$OUT/load" --config "$COPIES Sema copies"
+$PY harness/za_load.py --agent "$AGENT_WS" --n 1 --ramp 5 --minutes 3 --calls rtx/za/calls --out "$OUT/load" --config "alone, $COPIES Sema copies"
+$PY harness/za_load.py --agent "$AGENT_WS" --n $STEPS --minutes "$MINUTES" --calls rtx/za/calls --out "$OUT/load" --config "$COPIES Sema copies"
 say "7. done"
