@@ -31,7 +31,8 @@ REGISTRIES: dict[str, dict] = {}                          # "stt" / "tts": fille
 
 def vllm_cmd(model: str, port: int, *extra: str, name: str) -> list[str]:
     return [str(VLLM / "vllm"), "serve", model, "--host", "127.0.0.1", "--port", str(port), "--served-model-name", name,
-            "--max-num-seqs", "8", "--gpu-memory-utilization", "0.15", "--kv-cache-memory-bytes", "1G", *extra]
+            "--max-num-seqs", os.environ.get("STT_MAX_SEQS", "8"), "--gpu-memory-utilization", "0.15",
+            "--kv-cache-memory-bytes", os.environ.get("STT_KV", "1G"), *extra]          # raised for load tests (rtx/za/run.sh)
 
 
 def omni_cmd(model: str, port: int, name: str, *extra: str) -> list[str]:

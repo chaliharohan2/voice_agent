@@ -45,6 +45,7 @@ class SpeechRequest(BaseModel):
     language: str | None = None
     temperature: float | None = None
     sample_rate: int = 24000
+    priority: float = 0.0     # seconds of audio the caller still has to hear: the smaller, the sooner (engines that queue by it)
 
 
 @serve.deployment(name="model", max_ongoing_requests=16)
@@ -87,7 +88,8 @@ class Server:
         if not text:
             raise HTTPException(400, "input is empty")
         resample = soxr.ResampleStream(24000, req.sample_rate, 1, dtype="float32") if req.sample_rate != 24000 else None
-        stream = self.engine.speech(text, req.voice, req.language, req.temperature)
+        extra = {"priority": req.priority} if getattr(self.engine, "prioritised", False) else {}
+        stream = self.engine.speech(text, req.voice, req.language, req.temperature, **extra)
         try:
             first = await anext(stream)           # errors before any sound become a real error answer
         except StopAsyncIteration:
@@ -138,10 +140,12 @@ def main():
     child = start_lm(*lm, a.port + 100) if lm else None
     try:
         # address="local": always a Ray of its own, so one model can be stopped without touching the others
-        ray.init(address="local", num_cpus=8, num_gpus=1, object_store_memory=200 << 20, include_dashboard=False, logging_level="WARNING",
-                 runtime_env={"env_vars": {"PYTHONPATH": str(HERE), "HF_HUB_OFFLINE": os.environ["HF_HUB_OFFLINE"], "STTEVAL_JOB": "1", "TOKENIZERS_PARALLELISM": "false"}})
+        ray.init(address="local", num_cpus=max(8, 2 * int(os.environ.get("SERVE_REPLICAS", "1")) + 2), num_gpus=1, object_store_memory=200 << 20, include_dashboard=False, logging_level="WARNING",
+                 runtime_env={"env_vars": {"PYTHONPATH": str(HERE), "HF_HUB_OFFLINE": os.environ["HF_HUB_OFFLINE"], "STTEVAL_JOB": "1", "TOKENIZERS_PARALLELISM": "false",
+                 **{k: os.environ[k] for k in ("SEMA_STEPS", "SEMA_SPEED") if k in os.environ}}})
         serve.start(http_options={"host": "127.0.0.1", "port": a.port}, logging_config={"enable_access_log": False, "log_level": "WARNING"})
-        options = {"ray_actor_options": {"num_cpus": 2, "num_gpus": 1 if engine.gpu else 0}}
+        copies = int(os.environ.get("SERVE_REPLICAS", "1"))       # copies of the model on the one GPU, requests spread over them
+        options = {"num_replicas": copies, "ray_actor_options": {"num_cpus": 2, "num_gpus": (1 / copies) if engine.gpu else 0}}
         serve.run(Server.options(**options).bind(a.key, f"http://127.0.0.1:{a.port + 100}" if lm else None), name=a.key, route_prefix="/")
         print(f"{a.key} up on :{a.port}", flush=True)
         while not stop.wait(1):

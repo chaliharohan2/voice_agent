@@ -265,3 +265,5 @@ select {
   .transcript { flex: none; height: 60vh; }
   .side { overflow: visible; }
 }
+
+.voice-tag { font-size: 0.75rem; opacity: 0.65; margin-top: 0.25rem; }

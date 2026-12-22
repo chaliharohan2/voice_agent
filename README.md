@@ -1,6 +1,6 @@
 # Juniper voice agent
 
-A voice agent you can talk to in the browser, for **India, Thailand, Malaysia and the Gulf**. "Juno", the assistant of the demo shop Juniper Lane, listens (speech-to-text), thinks (Qwen3.8-27B on a vLLM server) and speaks (text-to-speech). The page also lets you load other speech models and compare two speech-to-text models side by side.
+A voice agent you can talk to in the browser, for **India, Thailand, Malaysia, the Gulf and South Africa**. "Juno", the assistant of the demo shop Juniper Lane, listens (speech-to-text), thinks (Qwen3.8-27B on a vLLM server) and speaks (text-to-speech). The page also lets you load other speech models and compare two speech-to-text models side by side.
 
 The Theobroma complaint agent that used to be on `main` is on the branch **`theobroma`**.
 
@@ -12,6 +12,7 @@ From the repository folder:
 COUNTRY=th   frontend/ctl.sh start     # Thailand
 COUNTRY=my   frontend/ctl.sh start     # Malaysia
 COUNTRY=gulf frontend/ctl.sh start     # Gulf (Arabic)
+COUNTRY=za-zu frontend/ctl.sh start    # South Africa, call in isiZulu (za-xh, za-st, za-tn, za-ts, za-af, za-en for the others)
              frontend/ctl.sh start     # India
 COUNTRY=none frontend/ctl.sh start     # only the page; load models from it
 
@@ -32,13 +33,19 @@ Starting takes one to three minutes. Then open **https://&lt;server-ip&gt;:8443/
 | Thailand | Paxa PoopeyASR 50M | Ray Serve | VoxCPM2 | vLLM-Omni |
 | Malaysia | Tiny Malaysian STT 42M | Ray Serve | VoxCPM2 | vLLM-Omni |
 | Gulf | Cohere Transcribe Arabic | vLLM | VoxCPM2 (alternative: Audar Flash, vLLM + Ray Serve) | vLLM-Omni |
+| South Africa, isiZulu / isiXhosa / English | Phase 6 Whisper (in-house, not in this repository); SunflowerASR-51 side by side | vLLM | OmniVoice | vLLM-Omni |
+| South Africa, Sesotho / Setswana | SunflowerASR-51 | vLLM | Simba-TTS-sot / OmniVoice | Ray Serve / vLLM-Omni |
+| South Africa, Xitsonga | DSFSI Xitsonga Whisper | vLLM | MMS-TTS-tso | Ray Serve |
+| South Africa, Afrikaans | SunflowerASR-51; Fluister side by side | vLLM | OmniVoice | vLLM-Omni |
 | India | Flex, Hima and Whisper are loaded | own PyTorch server | Indic Parler-TTS | own PyTorch server |
 
 Change them in `frontend/agent/markets.py` (`stt`, `tts` and `compare` of each country), then stop and start. India's start-up models are in `frontend/ctl.sh`. For one start only: `COUNTRY=th MODELS="paxa qwenasr" TTS=omnivoice frontend/ctl.sh start` (names as `frontend/ctl.sh status` prints them).
 
 For India the page preselects "Hima ASR, production server", which is started separately with `serving/ctl.sh start` (and `stop`). Otherwise choose one of the loaded models under "Agent replies from".
 
-How the models were chosen, with accuracy, memory and speed of every candidate: [docs/models-thailand-malaysia-gulf.md](docs/models-thailand-malaysia-gulf.md).
+How the models were chosen, with accuracy, memory and speed of every candidate: [docs/models-thailand-malaysia-gulf.md](docs/models-thailand-malaysia-gulf.md) and [docs/models-south-africa.md](docs/models-south-africa.md). South Africa: choose the call language on the page after the country; each loads its own default models (`ZA_DEFAULTS` in `frontend/agent/markets.py`).
+
+**Load test of the South African agent on a GPU server:** [rtx/za/README.md](rtx/za/README.md).
 
 ## Using the page
 

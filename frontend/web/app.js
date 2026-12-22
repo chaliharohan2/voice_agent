@@ -12,7 +12,7 @@ const el = {
   customerSelect: $('customerSelect'), customerCard: $('customerCard'),
   orders: $('orders'), tickets: $('tickets'), resetBtn: $('resetBtn'),
   sttSelect: $('sttSelect'), compareSelect: $('compareSelect'), sttList: $('sttList'), sttMemory: $('sttMemory'), sttNote: $('sttNote'),
-  countrySelect: $('countrySelect'), descField: $('descField'), tempField: $('tempField'), ttsList: $('ttsList'), ttsNote: $('ttsNote'),
+  countrySelect: $('countrySelect'), homeField: $('homeField'), homeSelect: $('homeSelect'), descField: $('descField'), tempField: $('tempField'), ttsList: $('ttsList'), ttsNote: $('ttsNote'),
 };
 
 const STATE_TEXT = {
@@ -271,13 +271,25 @@ function option(value, text) {
 
 // Everything that depends on the country: languages, model choices, things to try.
 function setCountry(key) {
+  const group = country.list.filter((x) => x.group === key);       // "za": the call language used last time
+  if (group.length) key = localStorage.getItem(`home.${key}`) || group[0].key;
   const c = country.list.find((x) => x.key === key) || country.list[0];
   country.key = c.key;
   localStorage.setItem('country', c.key);
-  el.countrySelect.value = c.key;
+  // South Africa is one country on the page with one entry per call language (za-zu ...); the second list picks it.
+  el.countrySelect.value = c.group || c.key;
+  el.homeField.hidden = !c.group;
+  if (c.group) {
+    localStorage.setItem(`home.${c.group}`, c.key);
+    el.homeSelect.innerHTML = '';
+    el.homeSelect.append(...country.list.filter((x) => x.group === c.group).map((x) => option(x.key, x.languages[0].name)));
+    el.homeSelect.value = c.key;
+  }
   LANGS = Object.fromEntries(c.languages.map((l) => [l.code, l.name]));
   el.languageSelect.innerHTML = '';
-  el.languageSelect.append(option('auto', 'Auto-detect'), ...c.languages.map((l) => option(l.code, l.name)));
+  const auto = c.group ? `Auto (${c.languages.map((l) => l.name).join(' or ')})` : 'Auto-detect';
+  if (c.languages.length > 1) el.languageSelect.append(option('auto', auto));
+  el.languageSelect.append(...c.languages.map((l) => option(l.code, l.name)));
   el.suggestions.innerHTML = '';
   for (const text of c.suggestions) {
     const [, said, meaning] = text.match(/^(.*?)(\s+\([^)]*\))?$/s);     // "what to say" (what it means)
@@ -305,6 +317,18 @@ function fillSttChoices(c) {
   if (!el.sttSelect.value) el.sttSelect.value = c.stt;
 }
 
+// "Thailand, South Africa (isiZulu, English)": the countries of a model, South Africa with its call languages.
+function usedFor(keys) {
+  const out = new Map();
+  for (const k of keys) {
+    const c = country.list.find((x) => x.key === k);
+    if (!c) continue;
+    if (!out.has(c.label)) out.set(c.label, []);
+    if (c.group) out.get(c.label).push(c.languages[0].name);
+  }
+  return [...out].map(([label, langs]) => (langs.length ? `${label} (${langs.join(', ')})` : label)).join(', ');
+}
+
 // One model: its name, what it runs on, whether it is for evaluation only, its state and a load/unload button.
 function modelRow(m, kind, busy, loadText) {
   const row = make('div', `stt-row ${m.status}`);
@@ -312,7 +336,7 @@ function modelRow(m, kind, busy, loadText) {
   name.append(make('span', '', m.label));
   if (m.eval_only) name.append(' ', make('span', 'chip eval', 'Evaluation only'));
   const runs = `Runs on ${m.engine}`;
-  const elsewhere = here(m) ? '' : ` · used for ${m.countries.map((k) => country.list.find((c) => c.key === k)?.label).join(', ')}`;
+  const elsewhere = here(m) ? '' : ` · used for ${usedFor(m.countries)}`;
   const about = make('div', 'stt-engine', runs + elsewhere + (m.note && here(m) ? `. ${m.note}` : ''));
   row.append(name, make('span', 'stt-status', { off: 'Not loaded', loading: 'Loading…', ready: 'Ready', failed: 'Stopped' }[m.status]));
   if (m.external) { row.append(make('span'), about); return row; }   // started on its own (serving/ctl.sh); nothing to load or unload here
@@ -377,17 +401,23 @@ async function switchModel(kind, key, action) {
   }
 }
 
-// Choosing Thailand, Malaysia or the Gulf sets and loads its default models. India is loaded by hand, as before.
+// Choosing Thailand, Malaysia, the Gulf or a South African call language sets and loads its default models (and the one
+// shown side by side, where the country has one). India is loaded by hand, as before.
 async function loadDefaults() {
   const c = country.list.find((x) => x.key === country.key);
   if (!c?.tts) return;
   el.sttSelect.value = c.stt;
   localStorage.setItem(remember('stt'), c.stt);
+  if (c.compare) {
+    el.compareSelect.value = c.compare;
+    localStorage.setItem(remember('compare'), c.compare);
+  }
   await refreshModels().catch(() => {});
   const off = (list, key) => !list.some((m) => m.key === key && (m.status === 'ready' || m.status === 'loading'));
   const jobs = [];
   if (off(tts.models, c.tts)) jobs.push(switchModel('tts', c.tts, 'load'));
   if (off(stt.models, c.stt)) jobs.push(switchModel('stt', c.stt, 'load'));
+  if (c.compare && off(stt.models, c.compare)) jobs.push(switchModel('stt', c.compare, 'load'));
   await Promise.all(jobs);
 }
 
@@ -546,6 +576,15 @@ function onEvent(ev) {
       setText(call.assistantBubble, call.assistantBubble.querySelector('.msg-text').textContent + ev.delta);
       scrollDown();
       break;
+    case 'assistant.voice': {   // which voice model speaks this reply (the single-language voices hold one model per language)
+      const target = call.assistantBubble;
+      if (target) {
+        let tag = target.querySelector('.voice-tag');
+        if (!tag) { tag = make('div', 'voice-tag'); target.append(tag); }
+        tag.textContent = ev.speaker && ev.speaker !== ev.model ? `Voice: ${ev.speaker} (${ev.model})` : `Voice: ${ev.model}`;
+      }
+      break;
+    }
     case 'assistant.audio.start':
       el.metrics.textContent = `First audio ${(ev.latency_ms / 1000).toFixed(1)} s after you stopped speaking`;
       break;
@@ -729,7 +768,12 @@ el.muteBtn.addEventListener('click', () => {
 });
 el.bargeIn.addEventListener('change', () => send({ type: 'set', barge_in: el.bargeIn.checked }));
 el.countrySelect.addEventListener('change', () => {
-  setCountry(el.countrySelect.value);
+  const v = el.countrySelect.value, group = country.list.filter((x) => x.group === v);
+  setCountry(group.length ? localStorage.getItem(`home.${v}`) || group[0].key : v);
+  loadDefaults();
+});
+el.homeSelect.addEventListener('change', () => {
+  setCountry(el.homeSelect.value);
   loadDefaults();
 });
 el.languageSelect.addEventListener('change', () => {
@@ -790,7 +834,9 @@ el.resetBtn.addEventListener('click', async () => {
   const params = new URLSearchParams(location.search);
   try {
     country.list = await api('/api/countries');
-    el.countrySelect.append(...country.list.map((c) => option(c.key, c.label)));
+    const seen = new Set();   // one entry per country: South Africa's call languages share one
+    el.countrySelect.append(...country.list.filter((c) => !seen.has(c.group || c.key) && seen.add(c.group || c.key))
+      .map((c) => option(c.group || c.key, c.label)));
     await refreshModels();
     setCountry(params.get('country') || localStorage.getItem('country') || 'in');
   } catch {

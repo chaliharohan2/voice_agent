@@ -4,6 +4,7 @@ Speech to text:  transcribe(x: float32 mono 16 kHz, language) -> {"text", "langu
 Text to speech:  speech(text, voice, language, temperature) -> async generator of float32 mono chunks at 24 kHz
 """
 import asyncio
+import heapq
 import json
 import re
 import sys
@@ -80,6 +81,57 @@ class TyphoonNemotron:
         hyp = out[0][0] if isinstance(out[0], list) else out[0]
         text = " ".join(getattr(hyp, "text", hyp).split())
         return {"text": text, "language": ("th" if THAI.search(text) else "en") if text else None}
+
+
+# South Africa. Models already on this machine from the Oct 2026 survey are used where they are (another project, read-only).
+SURVEY = Path(__import__("os").environ.get("SURVEY_MODELS") or Path(__file__).resolve().parents[3] / "qa_voice_agent/zero_shot_asr_eval/hf_models")
+
+
+class OmniLlm:
+    """Meta Omnilingual ASR LLM-7B v2, in the Transformers format it was converted to for the survey. language: its own code
+    (zul_Latn ...), or None for its language-agnostic mode."""
+    gpu = True
+
+    def __init__(self):
+        import torch
+        from transformers import AutoModelForMultimodalLM, AutoProcessor
+        path = SURVEY / "omniasr-llm-7b-v2-hf"
+        self.proc = AutoProcessor.from_pretrained(path)
+        self.model = AutoModelForMultimodalLM.from_pretrained(path, dtype=torch.bfloat16).to("cuda").eval()
+
+    def transcribe(self, x, language=None):
+        import torch
+        inp = self.proc.apply_transcription_request(audio=[x], language=[language or None], return_tensors="pt").to("cuda", dtype=self.model.dtype)
+        n = inp["input_ids"].shape[1]
+        budget = min(600, 24 + int(10 * len(x) / 16000))           # as in the survey: about 10 tokens a second
+        with torch.inference_mode():
+            out = self.model.generate(**inp, max_new_tokens=budget, do_sample=False)
+        return {"text": " ".join(self.proc.batch_decode(out[:, n:], skip_special_tokens=True)[0].split()), "language": language}
+
+
+class Simba:
+    """UBC-NLP Simba-S (SeamlessM4T v2) and Simba-M (MMS-1b-all with its multilingual_african adapter), through the Transformers
+    pipeline exactly as their cards show. Neither takes a language."""
+    gpu = True
+    repo = ""
+
+    def __init__(self):
+        import torch
+        from transformers import pipeline
+        self.asr = pipeline("automatic-speech-recognition", model=str(snapshot(self.repo)), device="cuda", dtype=torch.float16)
+        if self.repo.endswith("-M"):
+            self.asr.model.load_adapter("multilingual_african")
+
+    def transcribe(self, x, language=None):
+        return {"text": " ".join(self.asr({"array": x, "sampling_rate": 16000})["text"].split()), "language": None}
+
+
+class SimbaS(Simba):
+    repo = "UBC-NLP/Simba-S"
+
+
+class SimbaM(Simba):
+    repo = "UBC-NLP/Simba-M"
 
 
 # --------------------------------------------------------------------------- text to speech
@@ -212,6 +264,90 @@ class EmiratiQwen:
             yield await asyncio.to_thread(run)
 
 
+
+
+class SingleVoices:
+    """Small VITS models with one fixed voice and one language each, loaded together and counted as one voice model
+    (user decision, 17 Dec 2026). SPEAKERS says which model speaks which language; the page shows it."""
+    gpu = True
+    SPEAKERS = {"st": "UBC-NLP/Simba-TTS-sot", "tn": "UBC-NLP/Simba-TTS-tsn", "xh": "UBC-NLP/Simba-TTS-xho", "af": "UBC-NLP/Simba-TTS-afr",
+                "ts": "facebook/mms-tts-tso", "en": "facebook/mms-tts-eng"}
+
+    def __init__(self):
+        from transformers import AutoTokenizer, VitsModel
+        self.models = {lang: (VitsModel.from_pretrained(snapshot(repo)).to("cuda").eval(), AutoTokenizer.from_pretrained(snapshot(repo)))
+                       for lang, repo in self.SPEAKERS.items()}
+        self.lock = asyncio.Lock()
+
+    async def speech(self, text, voice, language, temperature):
+        import soxr
+        import torch
+        if language not in self.models:
+            raise ValueError(f"no single-language voice for {language!r}")
+        model, tok = self.models[language]
+
+        def run():
+            inputs = tok(text, return_tensors="pt").to("cuda")
+            with torch.inference_mode():
+                wav = model(**inputs).waveform[0].float().cpu().numpy()
+            return soxr.resample(wav, model.config.sampling_rate, 24000).astype(np.float32)
+        async with self.lock:
+            yield await asyncio.to_thread(run)
+
+
+class SoonestFirst:
+    """One job at a time; of those waiting, the one whose audio is needed soonest goes first (arrival + the seconds of audio
+    the caller still has to hear, which the agent sends as `priority`). A reply's first sentence has nothing ahead of it
+    and goes before other calls' later sentences (22 Dec 2026: at 20 calls on the RTX it waited behind them)."""
+
+    def __init__(self):
+        self.busy = False
+        self.waiting = []          # heap of (deadline, arrival number, future)
+        self.arrivals = 0
+
+    async def run(self, slack_s, job):
+        loop = asyncio.get_running_loop()
+        if self.busy or self.waiting:
+            ready = loop.create_future()
+            self.arrivals += 1
+            heapq.heappush(self.waiting, (loop.time() + max(0.0, slack_s), self.arrivals, ready))
+            try:
+                await ready
+            except asyncio.CancelledError:
+                if ready.done() and not ready.cancelled():
+                    self._next()       # it was our turn: pass it on
+                raise
+        self.busy = True
+        try:
+            return await job()
+        finally:
+            self._next()
+
+    def _next(self):
+        while self.waiting:
+            _, _, ready = heapq.heappop(self.waiting)
+            if not ready.done():
+                ready.set_result(None)
+                return                  # busy stays True: handed over
+        self.busy = False
+
+
+class Sema:
+    """travis-moore/sema-tts-afro (F5-TTS v1 Base, fine-tuned for African languages): sema_infer.Sema, a short reference of the
+    synthetic voice (intl/voices/za_short) and 16 steps. One sentence at a time per copy, the most urgent first (SoonestFirst);
+    SERVE_REPLICAS copies serve calls in parallel. The language comes from the text alone; the reference picks the accent."""
+    gpu = True
+    prioritised = True
+
+    def __init__(self):
+        from sema_infer import Sema as Engine
+        self.sema = Engine()
+        self.queue = SoonestFirst()
+
+    async def speech(self, text, voice, language, temperature, priority=0.0):
+        yield await self.queue.run(priority, lambda: asyncio.to_thread(self.sema, language, text))
+
+
 # key: (class, vLLM language model to start next to it: (repo, subfolder) or None)
 ENGINES = {
     "tiny": (TinyMalaysian, None),
@@ -221,4 +357,9 @@ ENGINES = {
     "audarturbo": (Audar, ("local:audar-tts-v1-turbo", "")),
     "malaytts": (MalaysianTts, ("mesolitica/Malaysian-TTS-1.7B-v1", "")),
     "emirati": (EmiratiQwen, None),
+    "omnillm": (OmniLlm, None),
+    "simbas": (SimbaS, None),
+    "simbam": (SimbaM, None),
+    "vits": (SingleVoices, None),
+    "sema": (Sema, None),
 }
