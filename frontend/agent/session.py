@@ -52,19 +52,40 @@ OUTPUT_RATE = 24_000          # PCM sent to the client
 MAX_TOOL_ROUNDS = 6           # tool calls allowed in a row before we force a spoken answer
 # South Africa, REPLY_LANG_MODE=inline: each reply opens with its language code, "[zu] ..." (agent/markets.py).
 _TAG = re.compile(r"\[\s*([A-Za-z]{2})\s*\]\s*")
-_ENGLISH = set("""the an you your yours we our us me my it its is are was be been will can could would should shall
-may to of for in on at with and or but not no this that these those there here have has had do does did please thank
-thanks sorry let check help what when where how which who why from by about today tomorrow just also any all""".split())
+_BRACKETS = re.compile(r"\[[^\]\n]{0,10}\]\s*")   # codes as spoken text would contain them, "[zu]", also mangled ("[i-xh]")
+_ENGLISH = set("""the an you your yours you're you'll you've we we're we'll we've our us me my mine i'm i'll i've i'd it it's its
+is are was were be been being will won't can can't could would should shall may might must to of for in on at with and or but
+not no yes this that that's these those there there's here here's have has had do does did don't doesn't didn't please thank
+thanks sorry let let's check help what what's when where how which who why from by about today tomorrow yesterday just also
+any all anything else something nothing more some other than then now again still very much many so if as up out over
+okay ok sure great perfect fine alright right good nice welcome bye goodbye hello hi done certainly absolutely course
+happy glad day days order orders return returns refund item items delivery delivered shipping account policy within full
+free get got give make see know need want like look looking find found am he she they them their his her one two three
+four five six seven eight nine ten thirty""".split())     # not "into" (isiZulu/isiXhosa "thing") nor "i"/"a" alone
+_WORD = re.compile(r"[A-Za-z][A-Za-z']*(?:-[A-Za-z']+)*")
 
 
-def _english_or_not(text: str, home: str) -> str | None:
-    """A reply that came without its language code: "en" if most of its words are common English words, the home
-    language if almost none are, None if too short to tell. South African languages and English share Latin letters."""
-    words = re.findall(r"[a-z']+", text.lower())
-    if len(words) < 3:
-        return None
-    share = sum(w in _ENGLISH for w in words) / len(words)
-    return "en" if share >= 0.3 else home if share < 0.1 else None
+def _words_language(text: str, home: str) -> str | None:
+    """The language of a reply's text when Qwen wrote no code, and of each sentence for its voice: "en", the home
+    language, or None when there is too little to tell. English counts common English words; the home language
+    counts vowel-final words of 4+ letters and hyphenated loanwords (i-order, ama-headphones). Capitalised words
+    after the first (names, products) are left out. Checked on every reply of the 22 Dec RTX runs (1528, 1622)."""
+    en = home_words = 0
+    for k, t in enumerate(_WORD.findall(text.replace("\u2019", "'"))):
+        w = t.lower()
+        if k > 0 and t[0].isupper() and not (w == "i" or w.startswith("i'")):
+            continue
+        if "-" in w:
+            home_words += 1
+        elif w in _ENGLISH or w == "i" or w.startswith("i'"):
+            en += 1
+        elif len(w) >= 4 and w[-1] in "aeiou":
+            home_words += 1
+    if en and en >= 2 * home_words:
+        return "en"
+    if home_words and home_words >= 2 * en:
+        return home
+    return None
 
 
 _TAG_START = re.compile(r"\[?\s*[A-Za-z]{0,2}\s*")     # what the start of a code looks like before it is complete
@@ -172,7 +193,7 @@ class Turn:
     speaker: asyncio.Task | None = None
     finished: bool = False
     reply_language: str | None = None       # inline mode: language read from the script of the reply so far
-    reply_language_by: str | None = None    # South Africa inline: "code" (Qwen's code) or "words" (no code; English words)
+    reply_language_by: str | None = None    # South Africa inline: "code" (Qwen's code) or "words" (read from the words)
 
 
 class VoiceSession:
@@ -1117,7 +1138,7 @@ class VoiceSession:
                 if self.settings.tts_lead_s > 0 and ahead > self.settings.tts_lead_s:
                     await asyncio.sleep(ahead - self.settings.tts_lead_s)
                 lang = self._script_language(seg.text) or (self._segment_language(turn, seg, seg.text) if self._tagged else self.call_language)
-                text = self._speakable(_TAG.sub("", seg.text).strip() if self._tagged else seg.text, lang)
+                text = self._speakable(_BRACKETS.sub("", seg.text).strip() if self._tagged else seg.text, lang)
                 if not text:
                     seg.done = True
                     continue
@@ -1259,14 +1280,14 @@ class VoiceSession:
         if not self._inline:
             return voice_for(text, self.call_language) or self.call_language
         if self._tagged:
-            if seg.holding:
+            if seg.holding:                               # the agent's own phrase, in the call's language
                 return self.call_language
-            if turn.reply_language is None:               # Qwen wrote no code: English if the words are English
-                guess = _english_or_not(seg.text, self.market["home"])
-                if guess:
-                    turn.reply_language, turn.reply_language_by = guess, "words"
-                    logger.info("turn %d: reply without a language code; read as %s from its words", turn.id, guess)
-            return turn.reply_language or self.call_language
+            # Each sentence is voiced in the language of its own words (a reply can switch, and Qwen's code is often
+            # missing or wrong); a sentence too short to tell takes the reply's language, then the call's.
+            guess = _words_language(_BRACKETS.sub("", seg.text), self.market["home"])
+            if guess and turn.reply_language is None:
+                turn.reply_language, turn.reply_language_by = guess, "words"
+            return guess or turn.reply_language or self.call_language
         lang = reply_language.language_of_reply(seg.text)
         if seg.holding:
             return lang or self.call_language
@@ -1295,9 +1316,17 @@ class VoiceSession:
         if self._inline and turn.kind != "greeting" and turn.user_message is not None:
             turn.language_before = self.call_language
             if self._tagged:
+                # The reply's language for the next turn: its words when they are clear, else Qwen's code.
+                words = _words_language(_BRACKETS.sub("", " ".join(seg.text for seg in turn.segments if not seg.holding)),
+                                        self.market["home"])
+                if words:
+                    if turn.reply_language_by == "code" and words != turn.reply_language:
+                        logger.info("turn %d: code [%s] but the words are %s", turn.id, turn.reply_language, words)
+                    if turn.reply_language_by != "code" or words != turn.reply_language:
+                        turn.reply_language, turn.reply_language_by = words, "words"
                 if turn.reply_language:
                     self.call_language = turn.reply_language
-                by = {"code": "inline (the reply's language code)", "words": "inline (no code; read from its words)"}
+                by = {"code": "inline (the reply's language code)", "words": "inline (read from its words)"}
                 await self._send_reply_language(turn, by.get(turn.reply_language_by, "inline (no code: unchanged)"))
             else:
                 lang = reply_language.language_of_reply(" ".join(seg.text for seg in turn.segments if not seg.holding))
@@ -1313,7 +1342,7 @@ class VoiceSession:
             "generation_ms": round((now - turn.started_at) * 1000),
         }
         if self._tagged:
-            turn.text = _TAG.sub("", turn.text)
+            turn.text = _BRACKETS.sub("", turn.text)
         await self._send({"type": "assistant.done", "turn_id": turn.id, "text": turn.text.strip(),
                           "audio_ms": round(turn.audio_ms), "tools": turn.tool_calls, "metrics": metrics})
         if turn.kind != "greeting":
