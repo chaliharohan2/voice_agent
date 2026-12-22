@@ -3,7 +3,7 @@
 # About 1 to 1.5 hours. It starts SunflowerASR (vLLM), Sema (Ray Serve) and the agent next to the running Qwen, measures,
 # stops what it started (only that: everything it starts carries STTEVAL_JOB=1), and packs rtx/za/results/<time>.tar.gz.
 # Qwen itself is only used, never restarted or changed.
-#   1. checks: GPU, Qwen answers, ports free           5. a short smoke test (3 calls); stops here if it fails
+#   1. checks: GPU, Qwen, agent, ports free            5. a short smoke test (3 calls); stops here if it fails
 #   2. GPU state before                                 6. one call alone (the floor), then 10, 20, ... calls at once
 #   3. SunflowerASR up                                  7. GPU state after, logs, results file
 #   4. how many Sema copies make the most speech, then Sema up with that many
@@ -23,7 +23,8 @@ say() { echo "$(date +%T) $*"; }
 PY=${AGENT_PY:-$ROOT/rtx/za/envs/agent/bin/python}
 export VLLM_VENV=${VLLM_VENV:-$ROOT/rtx/za/envs/vllm}
 export SURVEY_MODELS=${SURVEY_MODELS:-$HF_HOME/hub}      # SunflowerASR from the Hugging Face cache
-export STT_MAX_SEQS=64 STT_KV=4G MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTEVAL_JOB=1
+# SunflowerASR: KV 4G let only ~3 transcriptions run at once on the RTX (22 Dec log); 8G gives ~6. Settable in settings.env.
+export STT_MAX_SEQS=64 STT_KV=${STT_KV:-8G} MEM_FLOOR_GB=4 HF_HUB_OFFLINE=1 STTEVAL_JOB=1
 export LLM_URL LLM_MODEL LLM_API_KEY="${LLM_API_KEY:-}" LLM_KEY_ENV_FILE=/dev/null
 export AGENT_HTTP_PORT=${AGENT_HTTP_PORT:-8180} AGENT_HTTPS_PORT=${AGENT_HTTPS_PORT:-8553}   # the agent (8080/8443 are taken on the RTX)
 AGENT_WS=ws://127.0.0.1:$AGENT_HTTP_PORT/ws/voice
@@ -69,6 +70,9 @@ r = httpx.post(os.environ["LLM_URL"].rstrip("/") + "/chat/completions", headers=
 r.raise_for_status()
 print("Qwen answers:", r.json()["choices"][0]["message"]["content"].strip()[:20], f"({time.time() - t:.2f} s)")
 EOF
+(cd frontend && $PY -c "from agent.config import Settings; from agent.server import create_app; create_app(Settings())") \
+  || { echo "the agent's Python environment is incomplete (see above): run rtx/za/setup.sh again"; exit 1; }
+echo "agent: builds"
 for p in 8072 8068 $AGENT_HTTP_PORT $AGENT_HTTPS_PORT; do
   if ss -ltn "( sport = :$p )" | grep -q LISTEN; then echo "port $p is in use: stop what uses it, or tell Claude"; exit 1; fi
 done

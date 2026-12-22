@@ -27,7 +27,7 @@ env_of() { [ -x "$1/bin/python" ] || uv venv -q --python 3.12 "$1"; }
 echo "-- agent environment (rtx/za/envs/agent)"
 env_of rtx/za/envs/agent
 VIRTUAL_ENV=$PWD/rtx/za/envs/agent uv pip install -q fastapi==0.136.3 "uvicorn[standard]==0.54.0" websockets==17.4 httpx==0.28.1 \
-  onnxruntime==1.32.0 numpy==2.3.5 pydantic==2.14.3 psutil soundfile soxr cryptography "huggingface_hub[cli]"
+  onnxruntime==1.32.0 numpy==2.3.5 pydantic==2.14.3 python-multipart psutil soundfile soxr cryptography "huggingface_hub[cli]"
 
 echo "-- Sema environment (intl/envs/f5): PyTorch for this driver, f5-tts 1.1.22, Ray Serve 2.61"
 env_of intl/envs/f5
